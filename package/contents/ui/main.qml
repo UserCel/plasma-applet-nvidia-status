@@ -56,6 +56,7 @@ PlasmoidItem {
     property int idleCooldownTicks: 0
     readonly property int maxCooldownTicks: 3
     property bool smiQueryInFlight: false
+    property int wakeRetriesRemaining: 0
     property var attemptedExeIcons: ({})
     property int taskModelRevision: 0
     readonly property bool isGpuOnline: status === "active" || status === "unsupported"
@@ -1274,18 +1275,30 @@ PlasmoidItem {
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
                 root.smiQueryInFlight = false;
+                root.wakeRetriesRemaining = 0;
+                wakeRetryTimer.stop();
+                resumeStatusTimer.stop();
             } else if (result === "active") {
                 root.statusText = i18n("Active (D0)");
                 if (!wasOnline) {
+                    root.isBackingOff = false;
+                    root.idleCooldownTicks = 0;
+                    root.baselineFuserPids = [];
+                    root.wakeRetriesRemaining = 1;
                     root.queryProcessesNow(true);
                 }
             } else if (result === "unsupported") {
                 root.statusText = i18n("Active (Always On)");
                 if (!wasOnline) {
+                    root.isBackingOff = false;
+                    root.idleCooldownTicks = 0;
+                    root.baselineFuserPids = [];
+                    root.wakeRetriesRemaining = 1;
                     root.queryProcessesNow(true);
                 }
             } else if (result === "resuming") {
                 root.statusText = i18n("Resuming...");
+                resumeStatusTimer.restart();
             } else if (result === "suspending") {
                 root.statusText = i18n("Suspending...");
             } else {
@@ -1340,11 +1353,18 @@ PlasmoidItem {
                 }
 
                 if (userProcCount === 0) {
-                    root.isBackingOff = true;
-                    root.idleCooldownTicks = 0;
-                    fuserBaselineSnapshotSource.disconnectSource(root.fuserCmd);
-                    fuserBaselineSnapshotSource.connectSource(root.fuserCmd);
+                    if (root.wakeRetriesRemaining > 0 && root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi) {
+                        root.wakeRetriesRemaining--;
+                        root.isBackingOff = false;
+                        wakeRetryTimer.restart();
+                    } else {
+                        root.isBackingOff = true;
+                        root.idleCooldownTicks = 0;
+                        fuserBaselineSnapshotSource.disconnectSource(root.fuserCmd);
+                        fuserBaselineSnapshotSource.connectSource(root.fuserCmd);
+                    }
                 } else {
+                    root.wakeRetriesRemaining = 0;
                     root.isBackingOff = false;
                     root.idleCooldownTicks = 0;
                     root.baselineFuserPids = [];
@@ -1486,6 +1506,28 @@ PlasmoidItem {
             root.isBackingOff = false;
             root.idleCooldownTicks = 0;
             root.baselineFuserPids = [];
+            root.queryProcessesNow(true);
+        }
+    }
+
+    // Fast follow-up timers for GPU wake transitions (avoids waiting a full updateInterval)
+    Timer {
+        id: resumeStatusTimer
+        interval: 250
+        repeat: false
+        onTriggered: {
+            const addr = root.configuredPciAddress;
+            if (!root.isValidPciAddress(addr)) return;
+            gpuStatusSource.disconnectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
+            gpuStatusSource.connectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
+        }
+    }
+
+    Timer {
+        id: wakeRetryTimer
+        interval: 500
+        repeat: false
+        onTriggered: {
             root.queryProcessesNow(true);
         }
     }
