@@ -6,6 +6,7 @@ import org.kde.plasma.plasma5support as Plasma5Support
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.extras as PlasmaExtras
+import org.kde.taskmanager as TaskManager
 
 PlasmoidItem {
     id: root
@@ -54,6 +55,7 @@ PlasmoidItem {
     readonly property int maxCooldownTicks: 3
     property bool smiQueryInFlight: false
     property var attemptedExeIcons: ({})
+    property int taskModelRevision: 0
     readonly property bool isGpuOnline: status === "active" || status === "unsupported"
 
     function queryProcessesNow(force) {
@@ -340,7 +342,71 @@ PlasmoidItem {
         return true;
     }
 
-    function resolveProcessIcon(procName) {
+    function isGenericTaskIcon(iconVal) {
+        if (!iconVal) return true;
+        if (typeof iconVal === "string") {
+            const s = iconVal.trim().toLowerCase();
+            return !s || s === "application-x-executable" || s === "wayland" || s === "xorg" || s === "unknown";
+        }
+        return false;
+    }
+
+    function matchTaskIconFromList(taskEntries, pid, procName) {
+        if (!taskEntries || !taskEntries.length) return null;
+        const cleanPid = String(pid === undefined || pid === null ? "" : pid).trim();
+
+        // 1. Exact PID match
+        if (cleanPid) {
+            for (let i = 0; i < taskEntries.length; i++) {
+                const entry = taskEntries[i];
+                if (String(entry.pid || "") === cleanPid && !root.isGenericTaskIcon(entry.icon)) {
+                    return entry.icon;
+                }
+            }
+        }
+
+        // 2. Normalized name/title match (handles Flatpak/Wine PID namespace mismatches)
+        if (!procName) return null;
+        let base = String(procName).toLowerCase().trim();
+        const lastSlash = Math.max(base.lastIndexOf("/"), base.lastIndexOf("\\"));
+        if (lastSlash !== -1) base = base.substring(lastSlash + 1);
+        base = base.replace(/\.(exe|bin)$/, "").replace(/-bin$/, "");
+        const cleanTarget = base.replace(/[^a-z0-9]/g, "");
+        if (cleanTarget.length < 4) return null;
+
+        for (let i = 0; i < taskEntries.length; i++) {
+            const entry = taskEntries[i];
+            if (root.isGenericTaskIcon(entry.icon)) continue;
+            const candidates = [entry.appId, entry.appName, entry.display];
+            for (let j = 0; j < candidates.length; j++) {
+                const c = String(candidates[j] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+                if (!c) continue;
+                if (c === cleanTarget || (c.length >= 4 && (c.indexOf(cleanTarget) !== -1 || cleanTarget.indexOf(c) !== -1))) {
+                    return entry.icon;
+                }
+            }
+        }
+        return null;
+    }
+
+    function findTaskIcon(pid, procName) {
+        const count = tasksModel ? tasksModel.count : 0;
+        if (count <= 0) return null;
+        const entries = [];
+        for (let i = 0; i < count; i++) {
+            const idx = tasksModel.index(i, 0);
+            entries.push({
+                pid: tasksModel.data(idx, TaskManager.AbstractTasksModel.AppPid),
+                appId: tasksModel.data(idx, TaskManager.AbstractTasksModel.AppId),
+                appName: tasksModel.data(idx, TaskManager.AbstractTasksModel.AppName),
+                display: tasksModel.data(idx, Qt.DisplayRole),
+                icon: tasksModel.data(idx, Qt.DecorationRole)
+            });
+        }
+        return root.matchTaskIconFromList(entries, pid, procName);
+    }
+
+    function resolveProcessIcon(procName, pid, _taskRev) {
         if (!procName) return "application-x-executable";
         const rawName = (procName || "").toLowerCase().trim();
         let basename = rawName;
@@ -401,15 +467,21 @@ PlasmoidItem {
             return iconMap[basename];
         }
 
+        // 1. Live KDE Task Manager window icon (native _NET_WM_ICON / .desktop match)
+        const taskIcon = root.findTaskIcon(pid, procName);
+        if (taskIcon) {
+            return taskIcon;
+        }
+
         const clean = basename.replace(/[^a-z0-9]/g, "");
 
-        // 1. Check if direct extracted .exe icon exists in cache for Windows binaries
+        // 2. Check if direct extracted .exe icon exists in cache for Windows binaries
         if (rawName.endsWith(".exe") && root.userHome) {
             const cachePath = "file://" + root.userHome + "/.cache/nvidia_status_applet_icons/" + clean + ".png";
             return cachePath;
         }
 
-        // 2. Check Steam appmanifest librarycache logo
+        // 3. Check Steam appmanifest librarycache logo
         if (root.steamAppMap && root.steamAppMap[clean]) {
             const appId = root.steamAppMap[clean];
             if (root.userHome) {
@@ -420,7 +492,7 @@ PlasmoidItem {
         return basename;
     }
 
-    function buildExeIconExtractCmd(procName, userHome) {
+    function buildExeIconExtractCmd(procName, userHome, pid) {
         if (!procName || !userHome) return "";
         const rawName = String(procName).trim();
         if (!rawName.toLowerCase().endsWith(".exe")) return "";
@@ -430,25 +502,55 @@ PlasmoidItem {
         if (lastSlash !== -1) {
             basename = rawName.substring(lastSlash + 1);
         }
-        const safeBasename = basename.replace(/[^a-zA-Z0-9._-]/g, "");
-        const cleanName = basename.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const safeBasename = basename.replace(/[^a-zA-Z0-9._ -]/g, "").trim();
+        const stem = basename.toLowerCase().endsWith(".exe") ? basename.slice(0, -4) : basename;
+        const cleanName = stem.toLowerCase().replace(/[^a-z0-9]/g, "");
         if (!cleanName || !safeBasename) return "";
+
+        const cleanPid = String(pid === undefined || pid === null ? "" : pid).trim();
+        const validPid = /^\d+$/.test(cleanPid) ? cleanPid : "";
 
         const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
         const cacheDir = userHome + "/.cache/nvidia_status_applet_icons";
         const iconPath = cacheDir + "/" + cleanName + ".png";
 
+        let findExe = "exePath=\"\"; ";
+        if (validPid) {
+            // 1. Check /proc/<pid>/maps (exact host path mapped by Wine/Bottles/Proton/Lutris)
+            findExe += "if [ -r /proc/" + validPid + "/maps ]; then " +
+                "exePath=$(grep -iF -- " + sq(safeBasename) + " /proc/" + validPid + "/maps 2>/dev/null | awk '{$1=$2=$3=$4=$5=\"\"; sub(/^[ \\t]+/, \"\"); print}' | head -n 1); " +
+                "fi; ";
+            // 2. Check /proc/<pid>/cwd + basename
+            findExe += "if [ ! -f \"$exePath\" ] && [ -L /proc/" + validPid + "/cwd ]; then " +
+                "cwd=$(readlink -f /proc/" + validPid + "/cwd 2>/dev/null); " +
+                "[ -f \"$cwd/\"" + sq(safeBasename) + " ] && exePath=\"$cwd/\"" + sq(safeBasename) + "; " +
+                "fi; ";
+            // 3. Check /proc/<pid>/cmdline (Unix path or Wine Z:\ path)
+            findExe += "if [ ! -f \"$exePath\" ] && [ -r /proc/" + validPid + "/cmdline ]; then " +
+                "rawArg=$(tr '\\0' '\\n' < /proc/" + validPid + "/cmdline 2>/dev/null | grep -iF -- " + sq(safeBasename) + " | head -n 1); " +
+                "rawArg=$(printf '%s' \"$rawArg\" | sed 's/^[Zz]:\\\\/\\//; s/\\\\/\\//g'); " +
+                "[ -f \"$rawArg\" ] && exePath=\"$rawArg\"; " +
+                "fi; ";
+        }
+        // 4. Fallback to ps args (Proton waitforexitandrun / direct Unix or Z:\ path)
+        findExe += "if [ ! -f \"$exePath\" ]; then " +
+            "rawPs=$(ps -eo args= 2>/dev/null | grep -iF -- " + sq(safeBasename) + " | grep -v 'grep -iF' | head -n 1); " +
+            "cand=$(printf '%s' \"$rawPs\" | awk -F'waitforexitandrun ' '{print $NF}' | sed 's/^[Zz]:\\\\/\\//; s/\\\\/\\//g; s/^[[:space:]]*//; s/[[:space:]]*$//'); " +
+            "[ -f \"$cand\" ] && exePath=\"$cand\"; " +
+            "fi; ";
+
         return "mkdir -p " + sq(cacheDir) + " && [ ! -f " + sq(iconPath) + " ] && " +
-            "exePath=$(ps aux | grep -iF " + sq(safeBasename) + " | grep -o '/.*' | grep -F " + sq(safeBasename) + " | awk -F'waitforexitandrun ' '{print $NF}' | tail -n 1) && " +
-            "[ -f \"$exePath\" ] && tmpDir=$(mktemp -d) && " +
+            "command -v wrestool >/dev/null 2>&1 && command -v icotool >/dev/null 2>&1 && { " +
+            findExe +
+            "[ -f \"$exePath\" ] && tmpDir=$(mktemp -d) && { " +
             "wrestool -x -t14 \"$exePath\" > \"$tmpDir/icon.ico\" 2>/dev/null && " +
             "icotool -x -o \"$tmpDir\" \"$tmpDir/icon.ico\" 2>/dev/null && " +
             "highestPng=$(ls -S \"$tmpDir\"/*.png 2>/dev/null | head -n 1) && " +
             "[ -f \"$highestPng\" ] && cp \"$highestPng\" " + sq(iconPath) + " 2>/dev/null; " +
-            "[ -n \"$tmpDir\" ] && rm -rf \"$tmpDir\"";
+            "rm -rf \"$tmpDir\"; }; }";
     }
 
-    function extractExeIcon(procName) {
+    function extractExeIcon(procName, pid) {
         if (!procName || !root.showProcessIcons || !root.userHome) return;
         const rawName = (procName || "").trim();
         if (!rawName.toLowerCase().endsWith(".exe")) return;
@@ -458,10 +560,11 @@ PlasmoidItem {
         if (lastSlash !== -1) {
             basename = rawName.substring(lastSlash + 1);
         }
-        const cleanName = basename.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const stem = basename.toLowerCase().endsWith(".exe") ? basename.slice(0, -4) : basename;
+        const cleanName = stem.toLowerCase().replace(/[^a-z0-9]/g, "");
         if (!cleanName || root.attemptedExeIcons[cleanName]) return;
 
-        const cmd = root.buildExeIconExtractCmd(procName, root.userHome);
+        const cmd = root.buildExeIconExtractCmd(procName, root.userHome, pid);
         if (!cmd) return;
 
         root.attemptedExeIcons[cleanName] = true;
@@ -1011,7 +1114,7 @@ PlasmoidItem {
                                 visible: root.showProcessIcons
                                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                                 implicitHeight: Kirigami.Units.iconSizes.smallMedium
-                                source: root.resolveProcessIcon(modelData.name)
+                                source: root.resolveProcessIcon(modelData.name, modelData.pid, root.taskModelRevision)
                                 fallback: root.resolveProcessFallbackIcon(modelData.name)
                                 Layout.alignment: Qt.AlignVCenter
                             }
@@ -1056,6 +1159,19 @@ PlasmoidItem {
                     : (root.isGpuOnline ? i18n("No active processes detected.") : i18n("Monitoring is paused to save power."))
             }
         }
+    }
+
+    // --- KDE Native Task Manager Model (Live Window Icons) ---
+    TaskManager.TasksModel {
+        id: tasksModel
+        groupMode: TaskManager.TasksModel.GroupDisabled
+        filterByVirtualDesktop: false
+        filterByActivity: false
+        filterByScreen: false
+        filterMinimized: false
+        onCountChanged: root.taskModelRevision++
+        onDataChanged: root.taskModelRevision++
+        onModelReset: root.taskModelRevision++
     }
 
     // --- Data Source ---
@@ -1155,7 +1271,7 @@ PlasmoidItem {
                 for (let i = 0; i < finalProcesses.length; i++) {
                     if (root.isUserProcess(finalProcesses[i])) {
                         userProcCount++;
-                        root.extractExeIcon(finalProcesses[i].name);
+                        root.extractExeIcon(finalProcesses[i].name, finalProcesses[i].pid);
                     }
                 }
 

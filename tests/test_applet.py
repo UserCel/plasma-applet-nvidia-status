@@ -703,6 +703,142 @@ Thu Nov 5 10:29:53 2026
             self.assertIn("ADDR=0001:02:00.0", proc.stdout)
             self.assertIn("MODEL=NVIDIA RTX A5000", proc.stdout)
 
+    # =========================================================================
+    # Icon Resolution Tests (Native, Flatpak, Steam, KDE TasksModel, Bottles/Wine)
+    # =========================================================================
+
+    def test_icon_resolution_across_app_types(self):
+        """
+        Verify resolveProcessIcon, resolveProcessFallbackIcon, and matchTaskIconFromList
+        across native apps, Flatpaks, Steam games, KDE TasksModel windows (including
+        Flatpak/Bottles PID mismatches), and generic icon filtering.
+        """
+        is_generic_fn = extract_js_function(self.main_qml_text, "isGenericTaskIcon")
+        match_task_fn = extract_js_function(self.main_qml_text, "matchTaskIconFromList")
+        resolve_icon_fn = extract_js_function(self.main_qml_text, "resolveProcessIcon")
+        fallback_icon_fn = extract_js_function(self.main_qml_text, "resolveProcessFallbackIcon")
+
+        js_harness = f"""
+        const mockTasks = [
+            {{ pid: 4001, appId: "org.godotengine.Godot", appName: "Godot", display: "Godot Engine", icon: "godot" }},
+            {{ pid: 9999, appId: "wine", appName: "Azeroth Survivors", display: "Azeroth Survivors", icon: {{ __qicon: "azeroth_wm_icon" }} }},
+            {{ pid: 5005, appId: "xwayland", appName: "MyGame", display: "MyGame", icon: "xorg" }},
+        ];
+        const root = {{
+            userHome: "/home/tester",
+            steamAppMap: {{ "cybergame": "1091500" }},
+            findTaskIcon: (pid, name) => matchTaskIconFromList(mockTasks, pid, name),
+        }};
+        {is_generic_fn}
+        {match_task_fn}
+        {resolve_icon_fn}
+        {fallback_icon_fn}
+        root.isGenericTaskIcon = isGenericTaskIcon;
+        root.matchTaskIconFromList = matchTaskIconFromList;
+
+        const out = {{
+            nativeFirefox: resolveProcessIcon("/usr/lib/firefox/firefox", "1001", 0),
+            nativeKwin: resolveProcessIcon("kwin_wayland", "1002", 0),
+            taskExactPid: resolveProcessIcon("/usr/bin/godot4", "4001", 0),
+            bottlesTitleMatch: resolveProcessIcon("C:\\\\Games\\\\AzerothSurvivors.exe", "7777", 0),
+            genericTaskSkipped: resolveProcessIcon("MyGame.exe", "5005", 0),
+            steamNative: resolveProcessIcon("cybergame.bin", "6001", 0),
+            steamFallback: resolveProcessFallbackIcon("cybergame.exe"),
+            wineFallback: resolveProcessFallbackIcon("wine64-preloader"),
+            exeFallback: resolveProcessFallbackIcon("AzerothSurvivors.exe"),
+        }};
+        console.log(JSON.stringify(out));
+        """
+        res = self.run_node_json(js_harness)
+
+        self.assertEqual(res["nativeFirefox"], "org.mozilla.firefox")
+        self.assertEqual(res["nativeKwin"], "kwin")
+        self.assertEqual(res["taskExactPid"], "godot")
+        # Bottles/Flatpak PID differs (7777 vs 9999), matched by window title -> live QIcon
+        self.assertEqual(res["bottlesTitleMatch"], {"__qicon": "azeroth_wm_icon"})
+        # Generic "xorg" task icon is ignored so it falls through to cached .exe icon
+        self.assertEqual(
+            res["genericTaskSkipped"],
+            "file:///home/tester/.cache/nvidia_status_applet_icons/mygame.png",
+        )
+        self.assertEqual(
+            res["steamNative"],
+            "file:///home/tester/.local/share/Steam/appcache/librarycache/1091500/logo.png",
+        )
+        self.assertEqual(res["steamFallback"], "steam_icon_1091500")
+        self.assertEqual(res["wineFallback"], "wine")
+        self.assertEqual(res["exeFallback"], "steam")
+
+    def test_exe_icon_extractor_proc_maps_cwd_and_wine_z_drive(self):
+        """
+        Verify buildExeIconExtractCmd resolves .exe paths for Wine/Bottles/Proton via:
+        1. /proc/<pid>/maps (including paths with spaces)
+        2. /proc/<pid>/cwd + basename
+        3. /proc/<pid>/cmdline with Wine Z:\\... path
+        and extracts the largest PNG into ~/.cache/nvidia_status_applet_icons/.
+        """
+        build_icon_fn = extract_js_function(self.main_qml_text, "buildExeIconExtractCmd")
+
+        def run_extraction_scenario(mode: str):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp = Path(tmpdir)
+                home = tmp / "home"
+                fake_bin = tmp / "bin"
+                proc_pid = tmp / "proc" / "4242"
+                game_dir = home / "Games" / "Azeroth Survivors"
+                home.mkdir(parents=True)
+                fake_bin.mkdir(parents=True)
+                proc_pid.mkdir(parents=True)
+                game_dir.mkdir(parents=True)
+
+                exe_file = game_dir / "AzerothSurvivors.exe"
+                exe_file.write_text("MZ_FAKE_PE", encoding="utf-8")
+
+                # Stub wrestool & icotool to verify the full pipeline end-to-end
+                wrestool = fake_bin / "wrestool"
+                wrestool.write_text("#!/bin/sh\necho FAKE_ICO\n", encoding="utf-8")
+                wrestool.chmod(0o755)
+                icotool = fake_bin / "icotool"
+                icotool.write_text(
+                    "#!/bin/sh\n"
+                    "out=\"$3\"\n"
+                    "printf 'small' > \"$out/icon_16x16.png\"\n"
+                    "printf 'much_larger_png_payload' > \"$out/icon_256x256.png\"\n",
+                    encoding="utf-8",
+                )
+                icotool.chmod(0o755)
+
+                if mode == "maps":
+                    (proc_pid / "maps").write_text(
+                        f"00400000-00401000 r-xp 00000000 00:25 12345 {exe_file}\n",
+                        encoding="utf-8",
+                    )
+                elif mode == "cwd":
+                    (proc_pid / "cwd").symlink_to(game_dir)
+                elif mode == "cmdline_z":
+                    win_z = "Z:" + str(exe_file).replace("/", "\\")
+                    (proc_pid / "cmdline").write_bytes(
+                        b"wine64\x00" + win_z.encode("utf-8") + b"\x00--fullscreen\x00"
+                    )
+
+                cmd = self.run_node_json(
+                    f"""
+                    {build_icon_fn}
+                    console.log(JSON.stringify(buildExeIconExtractCmd("AzerothSurvivors.exe", {json.dumps(str(home))}, "4242")));
+                    """
+                )
+                sandboxed = cmd.replace("/proc/4242", str(proc_pid))
+                env = os.environ.copy()
+                env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+                subprocess.run(["sh", "-c", sandboxed], env=env, capture_output=True, text=True, check=True)
+
+                cached = home / ".cache" / "nvidia_status_applet_icons" / "azerothsurvivors.png"
+                self.assertTrue(cached.exists(), f"Expected cached icon for mode={mode}")
+                self.assertEqual(cached.read_text(encoding="utf-8"), "much_larger_png_payload")
+
+        for scenario in ("maps", "cwd", "cmdline_z"):
+            run_extraction_scenario(scenario)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
