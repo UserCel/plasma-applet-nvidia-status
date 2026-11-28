@@ -5,19 +5,19 @@
 KDE Plasma 6 widget for monitoring NVIDIA GPU power state (`Suspended / D3cold` vs `Active / D0`), hardware telemetry, and active processes.
 
 ## Features
-- **GPU Status Monitor**: Real-time monitoring of `Suspended (D3cold)` and `Active (D0)` power states via sysfs.
-- **Multi-GPU Support**: Configurable per-instance PCI address binding to independently monitor multiple NVIDIA cards on the same system.
+- **GPU Status Monitor**: Real-time monitoring of `Suspended (D3cold)` and `Active (D0)` power states via sysfs, plus `Active (Always On)` support for desktop GPUs without runtime PM.
+- **Multi-GPU Support**: Configurable per-instance PCI address binding to independently monitor multiple NVIDIA cards on the same system (with `/proc/driver/nvidia/gpus` fallback when `lspci` is unavailable).
 - **GPU Model Detection**: Automatically detects and displays your clean GPU model name (e.g. `RTX 4060`, `RTX 5060 Ti`) with a toggle in settings.
 - **Process Tracking**: Lists applications using the dGPU with GPU utilization (%) and VRAM memory consumption.
-- **Process Icon Resolution**: Automatically resolves desktop icons for apps, games, tools, and system processes running on the dGPU (Flatpaks, native packages, and direct `.exe` icon extraction for Proton/Wine games).
-- **Flexible Display Modes**: Use as a compact panel applet or place directly on your desktop / secondary monitor as a floating widget.
-- **GPU Telemetry & VRAM Meter**: Visual progress bar for total dGPU VRAM allocation along with live temperature (°C) and power draw (Watts) telemetry.
+- **Process Icon Resolution**: Automatically resolves desktop icons for apps, games, tools, and system processes running on the dGPU (native apps, Flatpaks, live KDE Task Manager window icons, Steam library cache, and direct `.exe` icon extraction for Wine/Bottles/Proton/Lutris games).
+- **Flexible Display Modes**: Use as a compact panel applet or place directly on your desktop / secondary monitor as a floating widget, with a rich hover tooltip showing live telemetry and active app count.
+- **GPU Telemetry & VRAM Meter**: Visual progress bar for total dGPU VRAM allocation along with live temperature (°C), power draw (Watts), overall GPU utilization (%), and performance state (`P0`–`P8`).
 - **Process Management**: Directly terminate (`SIGTERM`) or force kill (`SIGKILL`) user applications keeping the dGPU awake (with safe protection for system processes like `kwin_wayland` and a settings toggle to enable/disable).
 - **Smart Power Guardian**: Automatically pauses polling when user applications close, allowing the dGPU to enter `D3cold` sleep state even while keeping the process list view open. Filters out background desktop compositor tasks (`kwin_wayland`, `plasmashell`).
 - **Configurable Process Sorting**: Sort processes by GPU Usage (SM %), VRAM allocation, or Process Name with ascending/descending toggles.
 - **Proton / DXVK Support**: Accurately tracks GPU percentage for Vulkan and Direct3D games.
 - **Dynamic Discovery**: Automatically detects `nvidia-smi` across system and user binary paths.
-- **Persistent Header**: Optional pinning to keep popups open and shortcut to settings.
+- **Persistent Header**: Optional pinning to keep popups open, manual Refresh button, and shortcut to settings.
 
 ## Requirements
 - KDE Plasma 6
