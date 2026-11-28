@@ -36,14 +36,6 @@ PlasmoidItem {
     property var gpuProcesses: sortProcesses(rawGpuProcesses, sortField, sortDescending)
     property string nvidiaSmiPath: ""
     property bool hasNvidiaSmi: nvidiaSmiPath !== ""
-    // Scope every nvidia-smi call to the configured card, so that on a multi-GPU
-    // system each instance of the widget reports its own GPU instead of the
-    // aggregate of all of them. nvidia-smi takes the PCI bus id in -i directly.
-    // Note: for pmon the flag must come after the subcommand.
-    readonly property string smiTarget: {
-        const addr = root.configuredPciAddress;
-        return addr ? " -i " + addr : "";
-    }
     readonly property string getProcessCmd: root.buildProcessCmd(root.nvidiaSmiPath, root.configuredPciAddress)
     property bool showGpuModel: plasmoid.configuration && plasmoid.configuration.showGpuModel !== undefined ? plasmoid.configuration.showGpuModel : true
     property string gpuModelName: ""
@@ -60,7 +52,17 @@ PlasmoidItem {
     property var baselineFuserPids: []
     property int idleCooldownTicks: 0
     readonly property int maxCooldownTicks: 3
-    property double lastSmiQueryTime: 0
+    property bool smiQueryInFlight: false
+    property var attemptedExeIcons: ({})
+    readonly property bool isGpuOnline: status === "active" || status === "unsupported"
+
+    function queryProcessesNow(force) {
+        if (!root.isViewActive || !root.isGpuOnline || !root.hasNvidiaSmi || !root.getProcessCmd) return;
+        if (root.smiQueryInFlight && !force) return;
+        root.smiQueryInFlight = true;
+        gpuProcessesSource.disconnectSource(root.getProcessCmd);
+        gpuProcessesSource.connectSource(root.getProcessCmd);
+    }
 
     onRawConfiguredPciAddressChanged: {
         if (root.detectedPciAddress && root.detectedPciAddress !== root.rawConfiguredPciAddress) {
@@ -71,13 +73,24 @@ PlasmoidItem {
 
     onConfiguredPciAddressChanged: {
         const addr = root.configuredPciAddress;
-        if (!addr) return;
+        root.processHistory = {};
+        root.rawGpuProcesses = [];
+        root.vramUsedMb = 0;
+        root.vramTotalMb = 0;
+        root.gpuTemp = 0;
+        root.gpuPowerDraw = null;
+        root.isBackingOff = false;
+        root.idleCooldownTicks = 0;
+        root.baselineFuserPids = [];
+        root.smiQueryInFlight = false;
+        if (!root.isValidPciAddress(addr)) return;
         gpuStatusSource.disconnectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
         gpuStatusSource.connectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
-        if (root.isViewActive && root.status === "active" && root.hasNvidiaSmi) {
-            gpuProcessesSource.disconnectSource(root.getProcessCmd);
-            gpuProcessesSource.connectSource(root.getProcessCmd);
-        }
+        root.queryProcessesNow(true);
+    }
+
+    function isValidPciAddress(addr) {
+        return typeof addr === "string" && /^[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]$/.test(addr);
     }
 
     function normalizePciAddress(raw) {
@@ -105,10 +118,11 @@ PlasmoidItem {
     }
 
     function buildGpuDetectCmd(preferredAddr) {
-        const addr = root.normalizePciAddress(preferredAddr) || "0000:01:00.0";
+        const norm = root.normalizePciAddress(preferredAddr);
+        const addr = root.isValidPciAddress(norm) ? norm : "0000:01:00.0";
         return "addr=\"" + addr + "\"; " +
             "if [ ! -d \"/proc/driver/nvidia/gpus/$addr\" ] && [ ! -e \"/sys/bus/pci/drivers/nvidia/$addr\" ]; then " +
-            "  for d in /proc/driver/nvidia/gpus/0000:* /sys/bus/pci/drivers/nvidia/0000:*; do " +
+            "  for d in /proc/driver/nvidia/gpus/*:*:*.* /sys/bus/pci/drivers/nvidia/*:*:*.*; do " +
             "    if [ -e \"$d\" ]; then addr=$(basename \"$d\"); break; fi; " +
             "  done; " +
             "  if [ ! -d \"/proc/driver/nvidia/gpus/$addr\" ] && [ ! -e \"/sys/bus/pci/drivers/nvidia/$addr\" ]; then " +
@@ -144,13 +158,15 @@ PlasmoidItem {
     }
 
     function buildProcessCmd(smiPath, pciAddr) {
-        const addr = root.normalizePciAddress(pciAddr);
-        const target = addr ? " -i " + addr : "";
+        if (!smiPath) return "";
+        const norm = root.normalizePciAddress(pciAddr);
+        const target = root.isValidPciAddress(norm) ? " -i " + norm : "";
         return smiPath + " pmon -c 1" + target + "; echo \"---PROCESSES---\"; " + smiPath + target + "; echo \"---TELEMETRY---\"; " + smiPath + target + " --query-gpu=memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits";
     }
 
     function buildFuserCmd(pciAddr) {
-        const addr = root.normalizePciAddress(pciAddr) || "0000:01:00.0";
+        const norm = root.normalizePciAddress(pciAddr);
+        const addr = root.isValidPciAddress(norm) ? norm : "0000:01:00.0";
         return "dev=\"/dev/nvidia$(grep -s 'Device Minor:' /proc/driver/nvidia/gpus/" + addr + "/information 2>/dev/null | awk '{print $NF}')\"; [ -e \"$dev\" ] || dev=\"/dev/nvidia0\"; fuser \"$dev\" /dev/nvidiactl /dev/nvidia-modeset 2>/dev/null";
     }
 
@@ -404,29 +420,51 @@ PlasmoidItem {
         return basename;
     }
 
+    function buildExeIconExtractCmd(procName, userHome) {
+        if (!procName || !userHome) return "";
+        const rawName = String(procName).trim();
+        if (!rawName.toLowerCase().endsWith(".exe")) return "";
+
+        let basename = rawName;
+        const lastSlash = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf("\\"));
+        if (lastSlash !== -1) {
+            basename = rawName.substring(lastSlash + 1);
+        }
+        const safeBasename = basename.replace(/[^a-zA-Z0-9._-]/g, "");
+        const cleanName = basename.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (!cleanName || !safeBasename) return "";
+
+        const sq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
+        const cacheDir = userHome + "/.cache/nvidia_status_applet_icons";
+        const iconPath = cacheDir + "/" + cleanName + ".png";
+
+        return "mkdir -p " + sq(cacheDir) + " && [ ! -f " + sq(iconPath) + " ] && " +
+            "exePath=$(ps aux | grep -iF " + sq(safeBasename) + " | grep -o '/.*' | grep -F " + sq(safeBasename) + " | awk -F'waitforexitandrun ' '{print $NF}' | tail -n 1) && " +
+            "[ -f \"$exePath\" ] && tmpDir=$(mktemp -d) && " +
+            "wrestool -x -t14 \"$exePath\" > \"$tmpDir/icon.ico\" 2>/dev/null && " +
+            "icotool -x -o \"$tmpDir\" \"$tmpDir/icon.ico\" 2>/dev/null && " +
+            "highestPng=$(ls -S \"$tmpDir\"/*.png 2>/dev/null | head -n 1) && " +
+            "[ -f \"$highestPng\" ] && cp \"$highestPng\" " + sq(iconPath) + " 2>/dev/null; " +
+            "[ -n \"$tmpDir\" ] && rm -rf \"$tmpDir\"";
+    }
+
     function extractExeIcon(procName) {
-        if (!procName || !root.showProcessIcons) return;
+        if (!procName || !root.showProcessIcons || !root.userHome) return;
         const rawName = (procName || "").trim();
         if (!rawName.toLowerCase().endsWith(".exe")) return;
-        
+
         let basename = rawName;
         const lastSlash = Math.max(rawName.lastIndexOf("/"), rawName.lastIndexOf("\\"));
         if (lastSlash !== -1) {
             basename = rawName.substring(lastSlash + 1);
         }
         const cleanName = basename.toLowerCase().replace(/[^a-z0-9]/g, "");
-        if (!cleanName || !root.userHome) return;
+        if (!cleanName || root.attemptedExeIcons[cleanName]) return;
 
-        const iconPath = root.userHome + "/.cache/nvidia_status_applet_icons/" + cleanName + ".png";
-        
-        const cmd = "mkdir -p ~/.cache/nvidia_status_applet_icons && [ ! -f \"" + iconPath + "\" ] && " +
-            "exePath=$(ps aux | grep -i \"" + basename + "\" | grep -o \"/.*" + basename + "\" | awk -F'waitforexitandrun ' '{print $NF}' | tail -n 1) && " +
-            "[ -f \"$exePath\" ] && wrestool -x -t14 \"$exePath\" > /tmp/tmp_icon_" + cleanName + ".ico 2>/dev/null && " +
-            "icotool -x -o /tmp/ /tmp/tmp_icon_" + cleanName + ".ico 2>/dev/null && " +
-            "highestPng=$(ls -S /tmp/tmp_icon_" + cleanName + "*.png /tmp/*_*.png 2>/dev/null | head -n 1) && " +
-            "[ -f \"$highestPng\" ] && cp \"$highestPng\" \"" + iconPath + "\" 2>/dev/null; " +
-            "rm -f /tmp/tmp_icon_" + cleanName + "* /tmp/*_*.png 2>/dev/null";
+        const cmd = root.buildExeIconExtractCmd(procName, root.userHome);
+        if (!cmd) return;
 
+        root.attemptedExeIcons[cleanName] = true;
         exeIconExtractorSource.disconnectSource(cmd);
         exeIconExtractorSource.connectSource(cmd);
     }
@@ -486,9 +524,15 @@ PlasmoidItem {
         return "application-x-executable";
     }
 
+    function buildKillCmd(pid, force) {
+        const cleanPid = String(pid || "").trim();
+        if (!/^\d+$/.test(cleanPid)) return "";
+        return force ? ("kill -9 " + cleanPid) : ("kill " + cleanPid);
+    }
+
     function killProcess(pid, force) {
-        if (!pid) return;
-        const cmd = force ? ("kill -9 " + pid) : ("kill " + pid);
+        const cmd = root.buildKillCmd(pid, force);
+        if (!cmd) return;
         processActionSource.disconnectSource(cmd);
         processActionSource.connectSource(cmd);
     }
@@ -532,7 +576,7 @@ PlasmoidItem {
 
     property color statusColor: {
         const cfg = plasmoid.configuration;
-        if (status === "active") return cfg.activeColor || "#76b900";
+        if (root.isGpuOnline) return cfg.activeColor || "#76b900";
         if (status === "suspended") return cfg.suspendedColor || "#888888";
         if (status === "resuming" || status === "suspending") return cfg.resumingColor || "#3daee9";
         return cfg.unknownColor || "#ffaa00";
@@ -575,7 +619,7 @@ PlasmoidItem {
                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                 implicitHeight: Kirigami.Units.iconSizes.smallMedium
 
-                source: root.status === "active"
+                source: root.isGpuOnline
                     ? Qt.resolvedUrl("../assets/nvidia-active.svg")
                     : Qt.resolvedUrl("../assets/nvidia-suspended.svg")
 
@@ -641,7 +685,7 @@ PlasmoidItem {
                 Kirigami.Icon {
                     implicitWidth: Kirigami.Units.iconSizes.huge
                     implicitHeight: Kirigami.Units.iconSizes.huge
-                    source: root.status === "active"
+                    source: root.isGpuOnline
                         ? Qt.resolvedUrl("../assets/nvidia-active.svg")
                         : Qt.resolvedUrl("../assets/nvidia-suspended.svg")
                     isMask: true
@@ -663,21 +707,22 @@ PlasmoidItem {
 
                         // Telemetry Badges (Temp & Power)
                         RowLayout {
-                            visible: root.status === "active" && root.gpuTemp > 0
+                            visible: root.isGpuOnline && root.gpuTemp > 0
                             spacing: Kirigami.Units.smallSpacing
 
                             Rectangle {
-                                implicitWidth: tempLabel.implicitWidth + Kirigami.Units.smallSpacing
-                                implicitHeight: tempLabel.implicitHeight + Kirigami.Units.smallSpacing / 4
+                                implicitWidth: tempLabel.implicitWidth + Kirigami.Units.smallSpacing * 2
+                                implicitHeight: tempLabel.implicitHeight + Kirigami.Units.smallSpacing / 2
                                 radius: 4
-                                color: Kirigami.Theme.highlightColor
-                                opacity: 0.15
-                            }
-                            PlasmaComponents3.Label {
-                                id: tempLabel
-                                text: "🌡️ " + root.gpuTemp + "°C"
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                                font.bold: true
+                                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.15)
+
+                                PlasmaComponents3.Label {
+                                    id: tempLabel
+                                    anchors.centerIn: parent
+                                    text: "🌡️ " + root.gpuTemp + "°C"
+                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                    font.bold: true
+                                }
                             }
 
                             PlasmaComponents3.Label {
@@ -712,7 +757,7 @@ PlasmoidItem {
             // Total VRAM Usage Bar (Active State)
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.status === "active" && root.vramTotalMb > 0
+                visible: root.isGpuOnline && root.vramTotalMb > 0
                 spacing: Kirigami.Units.smallSpacing / 2
 
                 RowLayout {
@@ -852,8 +897,8 @@ PlasmoidItem {
                     }
                 }
 
-                model: root.status === "active" ? root.gpuProcesses : []
-                visible: root.hasNvidiaSmi && root.status === "active" && root.gpuProcesses.length > 0
+                model: root.isGpuOnline ? root.gpuProcesses : []
+                visible: root.hasNvidiaSmi && root.isGpuOnline && root.gpuProcesses.length > 0
                 
                 delegate: PlasmaComponents3.ItemDelegate {
                     id: delegateRoot
@@ -995,7 +1040,7 @@ PlasmoidItem {
                     anchors.centerIn: parent
                     text: i18n("No apps currently using GPU")
                     opacity: 0.5
-                    visible: root.status === "active" && root.gpuProcesses.length === 0
+                    visible: root.isGpuOnline && root.gpuProcesses.length === 0
                 }
             }
 
@@ -1004,11 +1049,11 @@ PlasmoidItem {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: !processList.visible
-                icon.name: !root.hasNvidiaSmi ? "error-symbolic" : (root.status === "active" ? "utilities-system-monitor-symbolic" : "system-suspend-symbolic")
-                text: !root.hasNvidiaSmi ? i18n("nvidia-smi Not Found") : (root.status === "active" ? i18n("GPU is Active") : i18n("GPU is Suspended"))
+                icon.name: !root.hasNvidiaSmi ? "error-symbolic" : (root.isGpuOnline ? "utilities-system-monitor-symbolic" : "system-suspend-symbolic")
+                text: !root.hasNvidiaSmi ? i18n("nvidia-smi Not Found") : (root.isGpuOnline ? i18n("GPU is Active") : i18n("GPU is Suspended"))
                 explanation: !root.hasNvidiaSmi 
                     ? i18n("Check your NVIDIA driver installation.") 
-                    : (root.status === "active" ? i18n("No active processes detected.") : i18n("Monitoring is paused to save power."))
+                    : (root.isGpuOnline ? i18n("No active processes detected.") : i18n("Monitoring is paused to save power."))
             }
         }
     }
@@ -1020,12 +1065,11 @@ PlasmoidItem {
         connectedSources: []
         onNewData: function(sourceName, data) {
             disconnectSource(sourceName);
-            if (root.isViewActive && root.status === "active" && root.hasNvidiaSmi) {
+            if (root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi) {
                 root.isBackingOff = false;
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
-                gpuProcessesSource.disconnectSource(root.getProcessCmd);
-                gpuProcessesSource.connectSource(root.getProcessCmd);
+                root.queryProcessesNow(true);
             }
         }
     }
@@ -1035,7 +1079,7 @@ PlasmoidItem {
         engine: "executable"
         connectedSources: []
         onNewData: function(sourceName, data) {
-            const oldStatus = root.status;
+            const wasOnline = root.isGpuOnline;
             const result = data["stdout"] ? data["stdout"].trim() : "";
             root.status = result;
             root.lastUpdate = new Date();
@@ -1051,11 +1095,16 @@ PlasmoidItem {
                 root.isBackingOff = false;
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
+                root.smiQueryInFlight = false;
             } else if (result === "active") {
                 root.statusText = i18n("Active (D0)");
-                if (oldStatus !== "active" && root.isViewActive && root.hasNvidiaSmi) {
-                    gpuProcessesSource.disconnectSource(root.getProcessCmd);
-                    gpuProcessesSource.connectSource(root.getProcessCmd);
+                if (!wasOnline) {
+                    root.queryProcessesNow(true);
+                }
+            } else if (result === "unsupported") {
+                root.statusText = i18n("Active (Always On)");
+                if (!wasOnline) {
+                    root.queryProcessesNow(true);
                 }
             } else if (result === "resuming") {
                 root.statusText = i18n("Resuming...");
@@ -1079,12 +1128,10 @@ PlasmoidItem {
                 const discoveredPath = stdout.trim();
                 if (discoveredPath.length > 0) {
                     root.nvidiaSmiPath = discoveredPath;
-                    if (root.isViewActive && root.status === "active") {
-                        gpuProcessesSource.disconnectSource(root.getProcessCmd);
-                        gpuProcessesSource.connectSource(root.getProcessCmd);
-                    }
+                    root.queryProcessesNow(true);
                 }
             } else {
+                root.smiQueryInFlight = false;
                 const partsOut = stdout.split("---TELEMETRY---");
                 const mainOut = partsOut[0] || "";
                 const telemetryOut = (partsOut[1] || "").trim();
@@ -1137,7 +1184,7 @@ PlasmoidItem {
         onNewData: function(sourceName, data) {
             disconnectSource(sourceName);
             // Trigger process array reference refresh so Kirigami.Icon re-evaluates file:// image source
-            root.rawGpuProcesses = root.rawGpuProcesses;
+            root.rawGpuProcesses = root.rawGpuProcesses.slice();
         }
     }
 
@@ -1238,10 +1285,7 @@ PlasmoidItem {
                 root.isBackingOff = false;
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
-                if (root.isViewActive && root.status === "active" && root.hasNvidiaSmi) {
-                    gpuProcessesSource.disconnectSource(root.getProcessCmd);
-                    gpuProcessesSource.connectSource(root.getProcessCmd);
-                }
+                root.queryProcessesNow(false);
             } else {
                 root.idleCooldownTicks++;
                 if (root.idleCooldownTicks >= root.maxCooldownTicks) {
@@ -1250,10 +1294,7 @@ PlasmoidItem {
                     root.isBackingOff = false;
                     root.idleCooldownTicks = 0;
                     root.baselineFuserPids = [];
-                    if (root.isViewActive && root.status === "active" && root.hasNvidiaSmi) {
-                        gpuProcessesSource.disconnectSource(root.getProcessCmd);
-                        gpuProcessesSource.connectSource(root.getProcessCmd);
-                    }
+                    root.queryProcessesNow(false);
                 }
             }
         }
@@ -1261,13 +1302,11 @@ PlasmoidItem {
 
     // Refresh processes when expanded
     onExpandedChanged: (expanded) => {
-        if (expanded && root.status === "active" && root.hasNvidiaSmi) {
+        if (expanded && root.isGpuOnline && root.hasNvidiaSmi) {
             root.isBackingOff = false;
             root.idleCooldownTicks = 0;
             root.baselineFuserPids = [];
-            root.lastSmiQueryTime = Date.now();
-            gpuProcessesSource.disconnectSource(root.getProcessCmd);
-            gpuProcessesSource.connectSource(root.getProcessCmd);
+            root.queryProcessesNow(true);
         }
     }
 
@@ -1279,18 +1318,18 @@ PlasmoidItem {
         triggeredOnStart: true
         onTriggered: {
             const addr = root.configuredPciAddress;
+            if (!root.isValidPciAddress(addr)) return;
             gpuStatusSource.disconnectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
             gpuStatusSource.connectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
             
-            // Only query processes if view is active (expanded popup or desktop widget) AND gpu is active AND tool was found
-            if (root.isViewActive && root.status === "active" && root.hasNvidiaSmi) {
+            // Only query processes if view is active (expanded popup or desktop widget) AND gpu is online AND tool was found
+            if (root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi) {
                 if (root.isBackingOff) {
                     // Passively monitor fuser without waking or resetting autosuspend timer
                     fuserSource.disconnectSource(root.fuserCmd);
                     fuserSource.connectSource(root.fuserCmd);
                 } else {
-                    gpuProcessesSource.disconnectSource(root.getProcessCmd);
-                    gpuProcessesSource.connectSource(root.getProcessCmd);
+                    root.queryProcessesNow(false);
                 }
             }
         }

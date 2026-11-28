@@ -9,8 +9,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MAIN_QML = REPO_ROOT / "package" / "contents" / "ui" / "main.qml"
-CONFIG_QML_1 = REPO_ROOT / "package" / "contents" / "ui" / "config" / "configGeneral.qml"
-CONFIG_QML_2 = REPO_ROOT / "package" / "contents" / "ui" / "configGeneral.qml"
+CONFIG_QML = REPO_ROOT / "package" / "contents" / "ui" / "config" / "configGeneral.qml"
 METADATA_JSON = REPO_ROOT / "package" / "metadata.json"
 
 
@@ -105,7 +104,7 @@ class TestNvidiaStatusApplet(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.main_qml_text = MAIN_QML.read_text(encoding="utf-8")
-        cls.config_qml_text = CONFIG_QML_1.read_text(encoding="utf-8")
+        cls.config_qml_text = CONFIG_QML.read_text(encoding="utf-8")
 
     def run_node_json(self, js_code: str):
         env = os.environ.copy()
@@ -150,13 +149,10 @@ class TestNvidiaStatusApplet(unittest.TestCase):
         self.assertEqual(res["matched"], "unbalanced } in string {")
         self.assertEqual(res["unmatched"], "")
 
-    def test_config_qml_files_in_sync(self):
-        """Ensure both configGeneral.qml copies remain 100% identical."""
-        self.assertEqual(
-            CONFIG_QML_1.read_text(encoding="utf-8"),
-            CONFIG_QML_2.read_text(encoding="utf-8"),
-            "ui/config/configGeneral.qml and ui/configGeneral.qml must remain identical",
-        )
+    def test_single_config_qml_file(self):
+        """Ensure only ui/config/configGeneral.qml exists (no duplicate copy)."""
+        self.assertTrue(CONFIG_QML.exists())
+        self.assertFalse((REPO_ROOT / "package" / "contents" / "ui" / "configGeneral.qml").exists())
 
     def test_metadata_json_valid(self):
         """Ensure metadata.json is well-formed with a valid semantic version."""
@@ -177,13 +173,16 @@ class TestNvidiaStatusApplet(unittest.TestCase):
         2. Telemetry and standard nvidia-smi queries must be scoped to that card
         3. Two instances for different cards produce completely isolated commands
         """
+        is_valid_fn = extract_js_function(self.main_qml_text, "isValidPciAddress")
         normalize_fn = extract_js_function(self.main_qml_text, "normalizePciAddress")
         build_proc_cmd_fn = extract_js_function(self.main_qml_text, "buildProcessCmd")
 
         js_harness = f"""
         const root = {{}};
+        {is_valid_fn}
         {normalize_fn}
         {build_proc_cmd_fn}
+        root.isValidPciAddress = isValidPciAddress;
         root.normalizePciAddress = normalizePciAddress;
         root.buildProcessCmd = buildProcessCmd;
 
@@ -219,14 +218,17 @@ class TestNvidiaStatusApplet(unittest.TestCase):
         main.qml's actual buildFuserCmd() and executing its shell pipeline against
         mocked /proc/driver/nvidia/gpus and /dev/nvidia* nodes.
         """
+        is_valid_fn = extract_js_function(self.main_qml_text, "isValidPciAddress")
         normalize_fn = extract_js_function(self.main_qml_text, "normalizePciAddress")
         build_fuser_cmd_fn = extract_js_function(self.main_qml_text, "buildFuserCmd")
 
         cmds = self.run_node_json(
             f"""
             const root = {{}};
+            {is_valid_fn}
             {normalize_fn}
             {build_fuser_cmd_fn}
+            root.isValidPciAddress = isValidPciAddress;
             root.normalizePciAddress = normalizePciAddress;
             root.buildFuserCmd = buildFuserCmd;
             console.log(JSON.stringify({{
@@ -464,6 +466,7 @@ class TestNvidiaStatusApplet(unittest.TestCase):
 
     def test_main_qml_functions_and_5090_detection(self):
         """Verify normalization, clean model name, and auto-detect shell command generation."""
+        is_valid_fn = extract_js_function(self.main_qml_text, "isValidPciAddress")
         normalize_fn = extract_js_function(self.main_qml_text, "normalizePciAddress")
         clean_model_fn = extract_js_function(self.main_qml_text, "cleanGpuModelName")
         build_cmd_fn = extract_js_function(self.main_qml_text, "buildGpuDetectCmd")
@@ -471,10 +474,12 @@ class TestNvidiaStatusApplet(unittest.TestCase):
 
         js_harness = f"""
         const root = {{}};
+        {is_valid_fn}
         {normalize_fn}
         {clean_model_fn}
         {build_cmd_fn}
         {parse_detect_fn}
+        root.isValidPciAddress = isValidPciAddress;
         root.normalizePciAddress = normalizePciAddress;
         root.cleanGpuModelName = cleanGpuModelName;
         root.buildGpuDetectCmd = buildGpuDetectCmd;
@@ -626,6 +631,77 @@ Thu Nov 5 10:29:53 2026
                 }
             ],
         )
+
+    def test_shell_input_validation_and_safe_exe_icon_cmd(self):
+        """
+        Verify security & safety fixes:
+        1. Invalid PCI addresses are rejected from shell commands (no injection)
+        2. Non-numeric PIDs are rejected by buildKillCmd()
+        3. buildExeIconExtractCmd() uses mktemp -d and never touches /tmp/*_*.png
+        4. buildGpuDetectCmd() detects GPUs on non-0000 PCI domains (e.g. 0001:02:00.0)
+        """
+        is_valid_fn = extract_js_function(self.main_qml_text, "isValidPciAddress")
+        normalize_fn = extract_js_function(self.main_qml_text, "normalizePciAddress")
+        build_proc_fn = extract_js_function(self.main_qml_text, "buildProcessCmd")
+        build_fuser_fn = extract_js_function(self.main_qml_text, "buildFuserCmd")
+        build_detect_fn = extract_js_function(self.main_qml_text, "buildGpuDetectCmd")
+        build_kill_fn = extract_js_function(self.main_qml_text, "buildKillCmd")
+        build_icon_fn = extract_js_function(self.main_qml_text, "buildExeIconExtractCmd")
+
+        js_harness = f"""
+        const root = {{}};
+        {is_valid_fn}
+        {normalize_fn}
+        {build_proc_fn}
+        {build_fuser_fn}
+        {build_detect_fn}
+        {build_kill_fn}
+        {build_icon_fn}
+        root.isValidPciAddress = isValidPciAddress;
+        root.normalizePciAddress = normalizePciAddress;
+
+        const out = {{
+            validPci: isValidPciAddress("0001:02:00.0"),
+            badPci: isValidPciAddress("0000:01:00.0; rm -rf /"),
+            procBadPci: buildProcessCmd("/usr/bin/nvidia-smi", "0000:01:00.0;id"),
+            fuserBadPci: buildFuserCmd("0000:01:00.0;id"),
+            detectBadPci: buildGpuDetectCmd("0000:01:00.0;id"),
+            killValid: buildKillCmd("1234", false),
+            killForce: buildKillCmd("1234", true),
+            killBad: buildKillCmd("1234;id", false),
+            iconCmd: buildExeIconExtractCmd("C:\\\\Games\\\\MyGame.exe", "/home/testuser"),
+        }};
+        console.log(JSON.stringify(out));
+        """
+        res = self.run_node_json(js_harness)
+
+        self.assertTrue(res["validPci"])
+        self.assertFalse(res["badPci"])
+        self.assertNotIn(";id", res["procBadPci"])
+        self.assertNotIn(";id", res["fuserBadPci"])
+        self.assertNotIn(";id", res["detectBadPci"])
+        self.assertEqual(res["killValid"], "kill 1234")
+        self.assertEqual(res["killForce"], "kill -9 1234")
+        self.assertEqual(res["killBad"], "")
+        self.assertIn("mktemp -d", res["iconCmd"])
+        self.assertNotIn("/tmp/*_*.png", res["iconCmd"])
+
+        # Verify non-0000 PCI domain detection in mocked sysfs/proc
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            gpu_dir = tmp / "proc" / "driver" / "nvidia" / "gpus" / "0001:02:00.0"
+            gpu_dir.mkdir(parents=True)
+            (gpu_dir / "information").write_text("Model: NVIDIA RTX A5000\n", encoding="utf-8")
+            (tmp / "sys" / "bus" / "pci" / "drivers" / "nvidia").mkdir(parents=True)
+
+            sandboxed = (
+                res["detectBadPci"]
+                .replace("/proc/driver/nvidia/gpus", f"{tmp}/proc/driver/nvidia/gpus")
+                .replace("/sys/bus/pci/drivers/nvidia", f"{tmp}/sys/bus/pci/drivers/nvidia")
+            )
+            proc = subprocess.run(["sh", "-c", sandboxed], capture_output=True, text=True, check=True)
+            self.assertIn("ADDR=0001:02:00.0", proc.stdout)
+            self.assertIn("MODEL=NVIDIA RTX A5000", proc.stdout)
 
 
 if __name__ == "__main__":

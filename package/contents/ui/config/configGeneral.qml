@@ -196,7 +196,7 @@ ScrollView {
             textRole: "text"
             model: [
                 { "text": i18n("GPU Usage (SM %)"), "value": "sm" },
-                { "text": i18n("Memory Usage (%)"), "value": "mem" },
+                { "text": i18n("Memory Usage (VRAM)"), "value": "mem" },
                 { "text": i18n("Process Name"), "value": "name" }
             ]
             onActivated: (index) => {
