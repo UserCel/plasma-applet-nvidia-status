@@ -439,25 +439,35 @@ class TestNvidiaStatusApplet(unittest.TestCase):
         Verify main.qml's actual parseTelemetryCsv() function:
         - Memory used and total
         - GPU temperature
-        - Power draw floating-point values
-        - Power draw [N/A] handling without producing NaN or crashes
+        - Power draw floating-point values & [N/A]
+        - GPU utilization (%) and P-state (e.g. P0, P8)
+        - Backward compatibility with 4-column CSV
         """
         parse_telemetry_fn = extract_js_function(self.main_qml_text, "parseTelemetryCsv")
 
         js_harness = f"""
         {parse_telemetry_fn}
 
-        const standard = parseTelemetryCsv("1400.00, 16384.00, 46, 28.64");
-        const withNA = parseTelemetryCsv("0.00, 8192.00, 40, [N/A]");
-        const lowPower = parseTelemetryCsv("2.00, 16384.00, 34, 9.71");
+        const standard = parseTelemetryCsv("1400.00, 16384.00, 46, 28.64, 42, P0");
+        const withNA = parseTelemetryCsv("0.00, 8192.00, 40, [N/A], [N/A], [N/A]");
+        const lowPower4Col = parseTelemetryCsv("2.00, 16384.00, 34, 9.71");
         const empty = parseTelemetryCsv("");
 
-        console.log(JSON.stringify({{ standard, withNA, lowPower, empty }}));
+        console.log(JSON.stringify({{ standard, withNA, lowPower4Col, empty }}));
         """
         res = self.run_node_json(js_harness)
-        self.assertEqual(res["standard"], {"usedMb": 1400, "totalMb": 16384, "tempC": 46, "powerW": 28.6})
-        self.assertEqual(res["withNA"], {"usedMb": 0, "totalMb": 8192, "tempC": 40, "powerW": None})
-        self.assertEqual(res["lowPower"], {"usedMb": 2, "totalMb": 16384, "tempC": 34, "powerW": 9.7})
+        self.assertEqual(
+            res["standard"],
+            {"usedMb": 1400, "totalMb": 16384, "tempC": 46, "powerW": 28.6, "utilPct": 42, "pstate": "P0"},
+        )
+        self.assertEqual(
+            res["withNA"],
+            {"usedMb": 0, "totalMb": 8192, "tempC": 40, "powerW": None, "utilPct": None, "pstate": ""},
+        )
+        self.assertEqual(
+            res["lowPower4Col"],
+            {"usedMb": 2, "totalMb": 16384, "tempC": 34, "powerW": 9.7, "utilPct": None, "pstate": ""},
+        )
         self.assertIsNone(res["empty"])
 
     # =========================================================================
@@ -838,6 +848,55 @@ Thu Nov 5 10:29:53 2026
 
         for scenario in ("maps", "cwd", "cmdline_z"):
             run_extraction_scenario(scenario)
+
+    def test_settings_proc_nvidia_fallback_without_lspci(self):
+        """
+        Verify configGeneral.qml's buildDetectGpusCmd() falls back to
+        /proc/driver/nvidia/gpus/*/information when lspci produces no output.
+        """
+        normalize_fn = extract_js_function(self.config_qml_text, "normalizePciAddress")
+        build_detect_fn = extract_js_function(self.config_qml_text, "buildDetectGpusCmd")
+        parse_gpus_fn = extract_js_function(self.config_qml_text, "parseDetectedGpus")
+
+        cmd = self.run_node_json(
+            f"""
+            {build_detect_fn}
+            console.log(JSON.stringify(buildDetectGpusCmd()));
+            """
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            gpu_dir = tmp / "proc" / "driver" / "nvidia" / "gpus" / "0000:02:00.0"
+            gpu_dir.mkdir(parents=True)
+            (gpu_dir / "information").write_text(
+                "Model:\t\t NVIDIA GeForce RTX 5090 Laptop GPU\n",
+                encoding="utf-8",
+            )
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            fake_lspci = fake_bin / "lspci"
+            fake_lspci.write_text("#!/bin/sh\nexit 127\n", encoding="utf-8")
+            fake_lspci.chmod(0o755)
+
+            sandboxed = cmd.replace("/proc/driver/nvidia/gpus", f"{tmp}/proc/driver/nvidia/gpus")
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+            proc = subprocess.run(["sh", "-c", sandboxed], env=env, capture_output=True, text=True, check=True)
+
+            parsed = self.run_node_json(
+                f"""
+                const page = {{}};
+                {normalize_fn}
+                {parse_gpus_fn}
+                page.normalizePciAddress = normalizePciAddress;
+                console.log(JSON.stringify(parseDetectedGpus({json.dumps(proc.stdout)})));
+                """
+            )
+            self.assertEqual(
+                parsed,
+                [{"address": "0000:02:00.0", "display": "0000:02:00.0: NVIDIA GeForce RTX 5090 Laptop GPU"}],
+            )
 
 
 if __name__ == "__main__":

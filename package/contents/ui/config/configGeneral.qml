@@ -97,6 +97,18 @@ ScrollView {
             return s;
         }
 
+        function buildDetectGpusCmd() {
+            return "out=$(lspci -d 10de:: -D 2>/dev/null | grep -E 'VGA|3D'); " +
+                "if [ -n \"$out\" ]; then printf '%s\\n' \"$out\"; else " +
+                "  for info in /proc/driver/nvidia/gpus/*/information; do " +
+                "    [ -f \"$info\" ] || continue; " +
+                "    addr=$(basename \"$(dirname \"$info\")\"); " +
+                "    model=$(grep -s '^Model:' \"$info\" 2>/dev/null | sed 's/Model:[ \\t]*//'); " +
+                "    echo \"$addr: [$model]\"; " +
+                "  done; " +
+                "fi";
+        }
+
         function parseDetectedGpus(output) {
             const foundItems = [];
             if (!output) return foundItems;
@@ -376,14 +388,14 @@ ScrollView {
                 text: i18n("Detect")
                 onClicked: {
                     page.searching = true;
-                    detectionSource.connectSource("lspci -d 10de:: -D | grep -E 'VGA|3D'")
+                    detectionSource.connectSource(page.buildDetectGpusCmd())
                 }
             }
         }
 
         Component.onCompleted: {
             page.searching = true;
-            detectionSource.connectSource("lspci -d 10de:: -D | grep -E 'VGA|3D'")
+            detectionSource.connectSource(page.buildDetectGpusCmd())
         }
     }
 }

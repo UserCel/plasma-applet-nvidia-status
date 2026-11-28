@@ -31,6 +31,8 @@ PlasmoidItem {
     property double vramTotalMb: 0
     property int gpuTemp: 0
     property var gpuPowerDraw: null
+    property var gpuUtil: null
+    property string gpuPstate: ""
     readonly property double vramPercent: vramTotalMb > 0 ? Math.min(100, Math.max(0, (vramUsedMb / vramTotalMb) * 100)) : 0
     property var processHistory: ({})
     property var rawGpuProcesses: []
@@ -81,6 +83,8 @@ PlasmoidItem {
         root.vramTotalMb = 0;
         root.gpuTemp = 0;
         root.gpuPowerDraw = null;
+        root.gpuUtil = null;
+        root.gpuPstate = "";
         root.isBackingOff = false;
         root.idleCooldownTicks = 0;
         root.baselineFuserPids = [];
@@ -163,7 +167,7 @@ PlasmoidItem {
         if (!smiPath) return "";
         const norm = root.normalizePciAddress(pciAddr);
         const target = root.isValidPciAddress(norm) ? " -i " + norm : "";
-        return smiPath + " pmon -c 1" + target + "; echo \"---PROCESSES---\"; " + smiPath + target + "; echo \"---TELEMETRY---\"; " + smiPath + target + " --query-gpu=memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits";
+        return smiPath + " pmon -c 1" + target + "; echo \"---PROCESSES---\"; " + smiPath + target + "; echo \"---TELEMETRY---\"; " + smiPath + target + " --query-gpu=memory.used,memory.total,temperature.gpu,power.draw,utilization.gpu,pstate --format=csv,noheader,nounits";
     }
 
     function buildFuserCmd(pciAddr) {
@@ -186,7 +190,21 @@ PlasmoidItem {
                 powerW = Math.round(parseFloat(rawPwr) * 10) / 10;
             }
         }
-        return { usedMb: usedMb, totalMb: totalMb, tempC: tempC, powerW: powerW };
+        let utilPct = null;
+        if (tFields.length >= 5) {
+            const rawUtil = tFields[4].trim();
+            if (rawUtil && rawUtil !== "[N/A]" && !isNaN(parseFloat(rawUtil))) {
+                utilPct = Math.round(parseFloat(rawUtil));
+            }
+        }
+        let pstate = "";
+        if (tFields.length >= 6) {
+            const rawPs = tFields[5].trim();
+            if (rawPs && rawPs !== "[N/A]" && /^P\d+$/i.test(rawPs)) {
+                pstate = rawPs.toUpperCase();
+            }
+        }
+        return { usedMb: usedMb, totalMb: totalMb, tempC: tempC, powerW: powerW, utilPct: utilPct, pstate: pstate };
     }
 
     function parseProcessData(pmonOut, smiOut, prevHistory) {
@@ -687,7 +705,18 @@ PlasmoidItem {
 
     // --- Tooltip ---
     toolTipMainText: (root.showGpuModel && root.gpuModelName) ? (root.gpuModelName + " (" + root.shortPciAddress + ")") : i18n("NVIDIA GPU Status (%1)", root.shortPciAddress)
-    toolTipSubText: i18n("Current State: %1", statusText)
+    toolTipSubText: {
+        let base = i18n("Current State: %1", statusText);
+        if (!root.isGpuOnline) return base;
+        const parts = [];
+        if (root.gpuTemp > 0) parts.push(root.gpuTemp + "°C");
+        if (root.gpuPowerDraw !== null) parts.push(root.gpuPowerDraw + " W");
+        if (root.gpuUtil !== null) parts.push(root.gpuUtil + "%");
+        if (root.gpuPstate) parts.push(root.gpuPstate);
+        if (root.vramTotalMb > 0) parts.push(root.formatVramMb(root.vramUsedMb) + " / " + root.formatVramMb(root.vramTotalMb));
+        if (root.gpuProcesses.length > 0) parts.push(i18np("%1 app", "%1 apps", root.gpuProcesses.length));
+        return parts.length > 0 ? (base + "\n" + parts.join(" • ")) : base;
+    }
 
     // --- Desktop / Panel Representation Helper ---
     readonly property bool isOnDesktop: Plasmoid.location === PlasmaCore.Types.Floating || Plasmoid.location === PlasmaCore.Types.Desktop || Plasmoid.formFactor === PlasmaCore.Types.Planar
@@ -756,6 +785,22 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     text: i18n("NVIDIA Status")
                     level: 2
+                }
+                PlasmaComponents3.ToolButton {
+                    icon.name: "view-refresh-symbolic"
+                    display: PlasmaComponents3.ToolButton.IconOnly
+                    PlasmaComponents3.ToolTip.text: i18n("Refresh Now")
+                    onClicked: {
+                        const addr = root.configuredPciAddress;
+                        if (root.isValidPciAddress(addr)) {
+                            gpuStatusSource.disconnectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
+                            gpuStatusSource.connectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
+                        }
+                        root.isBackingOff = false;
+                        root.idleCooldownTicks = 0;
+                        root.baselineFuserPids = [];
+                        root.queryProcessesNow(true);
+                    }
                 }
                 PlasmaComponents3.ToolButton {
                     icon.name: "configure-symbolic"
@@ -834,6 +879,21 @@ PlasmoidItem {
                                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                                 font.bold: true
                                 opacity: 0.85
+                            }
+
+                            PlasmaComponents3.Label {
+                                text: root.gpuUtil + "%"
+                                visible: root.gpuUtil !== null
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                font.bold: true
+                                opacity: 0.75
+                            }
+
+                            PlasmaComponents3.Label {
+                                text: root.gpuPstate
+                                visible: root.gpuPstate !== ""
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.65
                             }
                         }
                     }
@@ -1208,6 +1268,8 @@ PlasmoidItem {
                 root.vramTotalMb = 0;
                 root.gpuTemp = 0;
                 root.gpuPowerDraw = null;
+                root.gpuUtil = null;
+                root.gpuPstate = "";
                 root.isBackingOff = false;
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
@@ -1258,6 +1320,8 @@ PlasmoidItem {
                     root.vramTotalMb = tParsed.totalMb;
                     root.gpuTemp = tParsed.tempC;
                     root.gpuPowerDraw = tParsed.powerW;
+                    root.gpuUtil = tParsed.utilPct;
+                    root.gpuPstate = tParsed.pstate;
                 }
 
                 const procParts = mainOut.split("---PROCESSES---");
