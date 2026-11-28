@@ -40,24 +40,68 @@ WIN_PID=$!
 echo "   Waiting 4s for GPU wake and process telemetry..."
 sleep 4
 
-trim_padding() {
+append_taskbar_icon() {
     local img="$1"
-    if command -v magick >/dev/null 2>&1; then
-        magick "$img" -bordercolor none -fuzz 15% -trim +repage -border 16 "$img"
+    if ! command -v magick >/dev/null 2>&1; then
+        return
     fi
+    local bg img_w img_h btn_s gap strip_h tmp_padded tmp_mask tmp_icon tmp_btn tmp_strip
+    tmp_padded=$(mktemp --suffix=.png)
+    tmp_mask=$(mktemp --suffix=.png)
+    tmp_icon=$(mktemp --suffix=.png)
+    tmp_btn=$(mktemp --suffix=.png)
+    tmp_strip=$(mktemp --suffix=.png)
+
+    # Sample client background color, add breathing room, and round corners like a Plasma popup
+    bg=$(magick "$img" -depth 8 -format "#%[hex:u.p{4,4}]" info: | cut -c1-7)
+    magick "$img" -bordercolor "$bg" -border 10 "$tmp_padded"
+    img_w=$(magick identify -format "%w" "$tmp_padded")
+    img_h=$(magick identify -format "%h" "$tmp_padded")
+
+    magick -size "${img_w}x${img_h}" xc:none -fill white \
+        -draw "roundrectangle 0,0 $((img_w-1)),$((img_h-1)) 12,12" "$tmp_mask"
+    magick "$tmp_padded" "$tmp_mask" -alpha Set -compose DstIn -composite \
+        -compose Over -fill none -stroke '#3f444a' -strokewidth 1 \
+        -draw "roundrectangle 1,1 $((img_w-2)),$((img_h-2)) 12,12" \
+        "$tmp_padded"
+
+    btn_s=72
+    gap=8
+    strip_h=$((btn_s + gap + 4))
+
+    # Render green NVIDIA icon
+    magick -background none "$REPO_ROOT/package/contents/assets/nvidia-active.svg" \
+        -resize 40x40 -fill '#76b900' -colorize 100 "$tmp_icon"
+
+    # Build rounded dark Plasma dock/panel icon button with top active indicator
+    magick -size "${btn_s}x${btn_s}" xc:none \
+        -fill "$bg" -stroke '#3f444a' -strokewidth 1 \
+        -draw "roundrectangle 1,1 $((btn_s-2)),$((btn_s-2)) 10,10" \
+        -stroke none -fill '#3daee9' \
+        -draw "roundrectangle $((btn_s/2 - 14)),2 $((btn_s/2 + 14)),6 2,2" \
+        "$tmp_icon" -gravity center -composite \
+        "$tmp_btn"
+
+    # Place button centered directly below the rounded applet popup
+    magick -size "${img_w}x${strip_h}" xc:none \
+        "$tmp_btn" -gravity north -geometry "+0+${gap}" -composite \
+        "$tmp_strip"
+
+    magick "$tmp_padded" "$tmp_strip" -background none -append "$img"
+    rm -f "$tmp_padded" "$tmp_mask" "$tmp_icon" "$tmp_btn" "$tmp_strip"
 }
 
-echo "4. Capturing main applet screenshot -> screenshot.png"
-spectacle -b -n -a -o "$REPO_ROOT/screenshot.png"
-trim_padding "$REPO_ROOT/screenshot.png"
+echo "4. Capturing main applet screenshot -> screenshot2.png"
+spectacle -b -n -a -e -S -o "$REPO_ROOT/screenshot2.png"
+append_taskbar_icon "$REPO_ROOT/screenshot2.png"
+echo "Saved screenshot2.png"
 
 if [[ "$MAIN_ONLY" -eq 0 ]]; then
     echo "5. Click the Settings (gear) button in the applet window and leave it focused."
-    echo "   Capturing screenshot2.png in 6 seconds..."
+    echo "   Capturing screenshot.png in 6 seconds..."
     sleep 6
-    spectacle -b -n -a -o "$REPO_ROOT/screenshot2.png"
-    trim_padding "$REPO_ROOT/screenshot2.png"
-    echo "Saved screenshot2.png"
+    spectacle -b -n -a -S -o "$REPO_ROOT/screenshot.png"
+    echo "Saved screenshot.png"
 fi
 
 echo "Done!"
