@@ -8,6 +8,8 @@ import org.kde.plasma.plasma5support as Plasma5Support
 ScrollView {
     id: scrollRoot
     contentWidth: availableWidth
+    implicitWidth: Math.max(Kirigami.Units.gridUnit * 34, page.implicitWidth + Kirigami.Units.largeSpacing * 2)
+    implicitHeight: Math.min(Kirigami.Units.gridUnit * 50, page.implicitHeight + Kirigami.Units.largeSpacing * 4)
 
     // Standard Plasma config properties exposed at root level
     property alias cfg_pciAddress: page.cfg_pciAddress
