@@ -810,7 +810,7 @@ PlasmoidItem {
                     onClicked: Plasmoid.internalAction("configure").trigger()
                 }
                 PlasmaComponents3.ToolButton {
-                    visible: !root.isOnDesktop
+                    visible: !root.isOnDesktop || Qt.application.name === "plasmawindowed"
                     icon.name: "window-pin-symbolic"
                     display: PlasmaComponents3.ToolButton.IconOnly
                     checkable: true
