@@ -25,8 +25,16 @@ cleanup() {
 trap cleanup EXIT
 
 echo "1. Updating local Plasma applet package..."
-kpackagetool6 -t Plasma/Applet -u "$REPO_ROOT/package" >/dev/null 2>&1 \
-    || kpackagetool6 -t Plasma/Applet -i "$REPO_ROOT/package"
+TARGET_DIR="$HOME/.local/share/plasma/plasmoids/$APPLET_ID"
+if [[ -d "$TARGET_DIR" ]]; then
+    if command -v rsync >/dev/null 2>&1; then
+        rsync -a --delete "$REPO_ROOT/package/" "$TARGET_DIR/"
+    else
+        cp -a "$REPO_ROOT/package/." "$TARGET_DIR/"
+    fi
+else
+    kpackagetool6 -t Plasma/Applet -i "$REPO_ROOT/package"
+fi
 
 echo "2. Launching glxgears on NVIDIA dGPU..."
 __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia glxgears -geometry 200x200+0+0 >/dev/null 2>&1 &
