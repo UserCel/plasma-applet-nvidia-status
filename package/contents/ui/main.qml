@@ -1218,7 +1218,7 @@ PlasmoidItem {
                                     Kirigami.Icon {
                                         implicitWidth: Kirigami.Units.iconSizes.small * 0.85
                                         implicitHeight: Kirigami.Units.iconSizes.small * 0.85
-                                        source: "sensors-temperature-symbolic"
+                                        source: Qt.resolvedUrl("../assets/thermometer.svg")
                                         isMask: true
                                         color: {
                                             if (root.gpuTemp >= root.tempCriticalThreshold) return Kirigami.Theme.negativeTextColor;
@@ -1247,7 +1247,7 @@ PlasmoidItem {
                                 Kirigami.Icon {
                                     implicitWidth: Kirigami.Units.iconSizes.small * 0.85
                                     implicitHeight: Kirigami.Units.iconSizes.small * 0.85
-                                    source: "battery-charging-symbolic"
+                                    source: Qt.resolvedUrl("../assets/bolt.svg")
                                     isMask: true
                                     color: Kirigami.Theme.textColor
                                     opacity: 0.85
@@ -1909,7 +1909,7 @@ PlasmoidItem {
                         root.sendDesktopNotification(
                             i18n("NVIDIA GPU Overheat Warning"),
                             i18n("%1 reached %2°C (threshold: %3°C)", root.cardDisplayName, root.gpuTemp, root.tempCriticalThreshold),
-                            "sensors-temperature-symbolic"
+                            "dialog-warning"
                         );
                     } else if (root.overheatNotified && root.gpuTemp > 0 && root.gpuTemp <= root.tempCriticalThreshold - 5) {
                         root.overheatNotified = false;
