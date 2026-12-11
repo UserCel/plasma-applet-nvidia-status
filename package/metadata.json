@@ -8,7 +8,7 @@
         ],
         "Category": "System Information",
         "Description": "Shows if NVIDIA dGPU is suspended (low power) or active",
-        "EnabledByDefault": true,
+        "EnabledByDefault": false,
         "Id": "org.kde.usercel.nvidiastatus",
         "Icon": "utilities-system-monitor",
         "License": "GPL-3.0+",
