@@ -57,7 +57,7 @@ Settings are organized into three tabs:
 - **General**: Panel layout & compact badge mode (icon only, app count, or `°C · W`), GPU model display, desktop utilization mini-chart, polling interval, background monitoring toggle, and multi-GPU PCI address selection.
 - **Processes & Alerts**: Process termination toggle, app icons, default sorting & order, hide system processes toggle, thermal warning/critical thresholds & overheat notifications, and battery wake notifications.
 - **Appearance**: Customizable colors for `Active (D0)`, `Suspended (D3cold)`, `Resuming/Suspending`, and `Unknown` states.
-- **System Tray Visibility**: Disabled by default so existing desktop/panel/multi-GPU setups aren't altered on update. To enable it in the tray, open **Configure System Tray → Entries** and switch **NVIDIA Status** from **Disabled** to **Shown when relevant** (auto-hides into `^` when suspended), **Always shown**, or **Always hidden**.
+- **System Tray Visibility**: Enabled by default (`Shown when relevant` auto-hides into `^` when suspended). If you already use the widget in floating/desktop or multi-GPU mode and prefer no tray icon, set **NVIDIA Status** to **Disabled** in **Configure System Tray → Entries**.
 
 ## License
 GPL-3.0-or-later
