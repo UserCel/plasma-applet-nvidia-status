@@ -91,6 +91,25 @@ append_taskbar_icon() {
     rm -f "$tmp_padded" "$tmp_mask" "$tmp_icon" "$tmp_btn" "$tmp_strip"
 }
 
+round_window_corners() {
+    local img="$1"
+    if ! command -v magick >/dev/null 2>&1; then
+        return
+    fi
+    local img_w img_h tmp_mask
+    tmp_mask=$(mktemp --suffix=.png)
+    img_w=$(magick identify -format "%w" "$img")
+    img_h=$(magick identify -format "%h" "$img")
+
+    magick -size "${img_w}x${img_h}" xc:none -fill white \
+        -draw "roundrectangle 0,0 $((img_w-1)),$((img_h-1)) 12,12" "$tmp_mask"
+    magick "$img" "$tmp_mask" -alpha Set -compose DstIn -composite \
+        -compose Over -fill none -stroke '#3f444a' -strokewidth 1 \
+        -draw "roundrectangle 1,1 $((img_w-2)),$((img_h-2)) 12,12" \
+        "$img"
+    rm -f "$tmp_mask"
+}
+
 echo "4. Capturing main applet screenshot -> screenshot2.png"
 spectacle -b -n -a -e -S -o "$REPO_ROOT/screenshot2.png"
 append_taskbar_icon "$REPO_ROOT/screenshot2.png"
@@ -100,7 +119,8 @@ if [[ "$MAIN_ONLY" -eq 0 ]]; then
     echo "5. Click the Settings (gear) button in the applet window and leave it focused."
     echo "   Capturing screenshot.png in 6 seconds..."
     sleep 6
-    spectacle -b -n -a -S -o "$REPO_ROOT/screenshot.png"
+    spectacle -b -n -a -e -S -o "$REPO_ROOT/screenshot.png"
+    round_window_corners "$REPO_ROOT/screenshot.png"
     echo "Saved screenshot.png"
 fi
 

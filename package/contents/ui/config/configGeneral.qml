@@ -163,7 +163,7 @@ ScrollView {
         CheckBox {
             id: showTelemetryChartCheckBox
             Kirigami.FormData.label: i18n("Telemetry Chart:")
-            text: i18n("Show rolling mini-chart in desktop widget")
+            text: i18n("Show rolling GPU utilization mini-chart")
         }
 
         SpinBox {

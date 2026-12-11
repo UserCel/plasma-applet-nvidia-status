@@ -55,8 +55,8 @@ PlasmoidItem {
     property var rawGpuProcesses: []
     property var gpuProcesses: sortProcesses(rawGpuProcesses, sortField, sortDescending)
     readonly property bool monitorActiveInBackground: plasmoid.configuration && plasmoid.configuration.monitorActiveInBackground !== undefined ? plasmoid.configuration.monitorActiveInBackground : true
-    readonly property bool hideSystemProcesses: plasmoid.configuration && plasmoid.configuration.hideSystemProcesses !== undefined ? plasmoid.configuration.hideSystemProcesses : false
-    readonly property bool showTelemetryChart: plasmoid.configuration && plasmoid.configuration.showTelemetryChart !== undefined ? plasmoid.configuration.showTelemetryChart : true
+    readonly property bool hideSystemProcesses: plasmoid.configuration && plasmoid.configuration.hideSystemProcesses !== undefined ? plasmoid.configuration.hideSystemProcesses : true
+    readonly property bool showTelemetryChart: plasmoid.configuration && plasmoid.configuration.showTelemetryChart !== undefined ? plasmoid.configuration.showTelemetryChart : false
     readonly property string compactBadgeMode: (plasmoid.configuration && plasmoid.configuration.compactBadgeMode) || "none"
     readonly property int tempWarningThreshold: (plasmoid.configuration && plasmoid.configuration.tempWarningThreshold) || 75
     readonly property int tempCriticalThreshold: (plasmoid.configuration && plasmoid.configuration.tempCriticalThreshold) || 85
@@ -75,6 +75,7 @@ PlasmoidItem {
         }
         return count;
     }
+    readonly property int systemProcessCount: Math.max(0, root.gpuProcesses.length - root.activeUserProcessCount)
     property string nvidiaSmiPath: ""
     property bool hasNvidiaSmi: nvidiaSmiPath !== ""
     readonly property string getProcessCmd: root.buildProcessCmd(root.nvidiaSmiPath, root.configuredPciAddress)
@@ -1342,10 +1343,10 @@ PlasmoidItem {
                 }
             }
 
-            // Rolling GPU Utilization Mini-Chart (Desktop Widget Mode)
+            // Rolling GPU Utilization Mini-Chart
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.isOnDesktop && root.showTelemetryChart && root.isGpuOnline && root.telemetryHistory.length >= 2
+                visible: root.showTelemetryChart && root.isGpuOnline && root.telemetryHistory.length >= 2
                 spacing: 2
 
                 RowLayout {
@@ -1681,25 +1682,6 @@ PlasmoidItem {
                 }
             }
 
-            // Subtle Footer when system processes are hidden
-            RowLayout {
-                Layout.fillWidth: true
-                visible: root.isGpuOnline && root.hiddenSystemProcessCount > 0
-                spacing: Kirigami.Units.smallSpacing
-
-                PlasmaComponents3.Label {
-                    text: i18np("%1 system process hidden", "%1 system processes hidden", root.hiddenSystemProcessCount)
-                    font.pointSize: Kirigami.Theme.smallFont.pointSize
-                    opacity: 0.65
-                }
-                Item { Layout.fillWidth: true }
-                PlasmaComponents3.ToolButton {
-                    text: i18n("Show")
-                    flat: true
-                    onClicked: plasmoid.configuration.hideSystemProcesses = false
-                }
-            }
-
             // Info Placeholders & "Why Won't the GPU Sleep?" Diagnostics
             ColumnLayout {
                 Layout.fillWidth: true
@@ -1746,6 +1728,27 @@ PlasmoidItem {
                             wrapMode: Text.WordWrap
                         }
                     }
+                }
+            }
+
+            // Subtle Footer to toggle system processes (Show / Hide)
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.isGpuOnline && root.systemProcessCount > 0
+                spacing: Kirigami.Units.smallSpacing
+
+                PlasmaComponents3.Label {
+                    text: root.hideSystemProcesses
+                        ? i18np("%1 system process hidden", "%1 system processes hidden", root.systemProcessCount)
+                        : i18np("%1 system process shown", "%1 system process shown", root.systemProcessCount)
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    opacity: 0.65
+                }
+                Item { Layout.fillWidth: true }
+                PlasmaComponents3.ToolButton {
+                    text: root.hideSystemProcesses ? i18n("Show") : i18n("Hide")
+                    flat: true
+                    onClicked: plasmoid.configuration.hideSystemProcesses = !root.hideSystemProcesses
                 }
             }
         }
