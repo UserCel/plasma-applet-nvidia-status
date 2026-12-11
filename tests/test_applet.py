@@ -449,24 +449,29 @@ class TestNvidiaStatusApplet(unittest.TestCase):
         {parse_telemetry_fn}
 
         const standard = parseTelemetryCsv("1400.00, 16384.00, 46, 28.64, 42, P0");
-        const withNA = parseTelemetryCsv("0.00, 8192.00, 40, [N/A], [N/A], [N/A]");
+        const full9Col = parseTelemetryCsv("1400.00, 16384.00, 46, 28.64, 42, P0, 115.00, 45, 1850");
+        const withNA = parseTelemetryCsv("0.00, 8192.00, 40, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]");
         const lowPower4Col = parseTelemetryCsv("2.00, 16384.00, 34, 9.71");
         const empty = parseTelemetryCsv("");
 
-        console.log(JSON.stringify({{ standard, withNA, lowPower4Col, empty }}));
+        console.log(JSON.stringify({{ standard, full9Col, withNA, lowPower4Col, empty }}));
         """
         res = self.run_node_json(js_harness)
         self.assertEqual(
             res["standard"],
-            {"usedMb": 1400, "totalMb": 16384, "tempC": 46, "powerW": 28.6, "utilPct": 42, "pstate": "P0"},
+            {"usedMb": 1400, "totalMb": 16384, "tempC": 46, "powerW": 28.6, "utilPct": 42, "pstate": "P0", "powerLimitW": None, "fanSpeedPct": None, "gpuClockMhz": None},
+        )
+        self.assertEqual(
+            res["full9Col"],
+            {"usedMb": 1400, "totalMb": 16384, "tempC": 46, "powerW": 28.6, "utilPct": 42, "pstate": "P0", "powerLimitW": 115.0, "fanSpeedPct": 45, "gpuClockMhz": 1850},
         )
         self.assertEqual(
             res["withNA"],
-            {"usedMb": 0, "totalMb": 8192, "tempC": 40, "powerW": None, "utilPct": None, "pstate": ""},
+            {"usedMb": 0, "totalMb": 8192, "tempC": 40, "powerW": None, "utilPct": None, "pstate": "", "powerLimitW": None, "fanSpeedPct": None, "gpuClockMhz": None},
         )
         self.assertEqual(
             res["lowPower4Col"],
-            {"usedMb": 2, "totalMb": 16384, "tempC": 34, "powerW": 9.7, "utilPct": None, "pstate": ""},
+            {"usedMb": 2, "totalMb": 16384, "tempC": 34, "powerW": 9.7, "utilPct": None, "pstate": "", "powerLimitW": None, "fanSpeedPct": None, "gpuClockMhz": None},
         )
         self.assertIsNone(res["empty"])
 
@@ -626,6 +631,7 @@ Thu Nov 5 10:29:53 2026
                     "sm": "35",
                     "mem": "20388MiB",
                     "name": "llama-server",
+                    "fullName": "...local/lib/ollama/llama-server",
                 }
             ],
         )
@@ -638,6 +644,7 @@ Thu Nov 5 10:29:53 2026
                     "sm": "0",
                     "mem": "20388MiB",
                     "name": "llama-server",
+                    "fullName": "...local/lib/ollama/llama-server",
                 }
             ],
         )
@@ -897,6 +904,64 @@ Thu Nov 5 10:29:53 2026
                 parsed,
                 [{"address": "0000:02:00.0", "display": "0000:02:00.0: NVIDIA GeForce RTX 5090 Laptop GPU"}],
             )
+
+    def test_background_cmd_diagnostics_and_process_types(self):
+        """
+        Verify new features:
+        1. buildProcessCmd(..., false) skips pmon for lightweight background polling
+        2. buildFuserCmd includes /dev/nvidia-uvm
+        3. parseDiagnosticsOutput parses display, blocker, HDMI audio, PM control, and DPM
+        4. formatProcessType maps G / C / C+G to readable labels
+        """
+        is_valid_fn = extract_js_function(self.main_qml_text, "isValidPciAddress")
+        normalize_fn = extract_js_function(self.main_qml_text, "normalizePciAddress")
+        build_proc_fn = extract_js_function(self.main_qml_text, "buildProcessCmd")
+        build_fuser_fn = extract_js_function(self.main_qml_text, "buildFuserCmd")
+        build_diag_fn = extract_js_function(self.main_qml_text, "buildDiagnosticsCmd")
+        parse_diag_fn = extract_js_function(self.main_qml_text, "parseDiagnosticsOutput")
+        fmt_type_fn = extract_js_function(self.main_qml_text, "formatProcessType")
+
+        diag_sample = "\n".join([
+            "PM_CONTROL=on",
+            "DPM=0",
+            "DISPLAY=card1-HDMI-A-1",
+            "BLOCKER=1234:ffmpeg",
+            "AUDIO_ACTIVE=0000:01:00.1",
+        ])
+
+        js_harness = f"""
+        const root = {{}};
+        const i18n = (s, a) => a !== undefined ? s.replace("%1", a) : s;
+        {is_valid_fn}
+        {normalize_fn}
+        {build_proc_fn}
+        {build_fuser_fn}
+        {build_diag_fn}
+        {parse_diag_fn}
+        {fmt_type_fn}
+        root.isValidPciAddress = isValidPciAddress;
+        root.normalizePciAddress = normalizePciAddress;
+
+        const bgCmd = buildProcessCmd("/usr/bin/nvidia-smi", "0000:01:00.0", false);
+        const fgCmd = buildProcessCmd("/usr/bin/nvidia-smi", "0000:01:00.0", true);
+        const fuserCmd = buildFuserCmd("0000:01:00.0");
+        const diagCmd = buildDiagnosticsCmd("0000:01:00.0");
+        const diagParsed = parseDiagnosticsOutput({json.dumps(diag_sample)});
+        const types = {{
+            g: formatProcessType("G"),
+            c: formatProcessType("C"),
+            cg: formatProcessType("C+G"),
+        }};
+        console.log(JSON.stringify({{ bgCmd, fgCmd, fuserCmd, diagCmd, diagParsed, types }}));
+        """
+        res = self.run_node_json(js_harness)
+        self.assertNotIn("pmon", res["bgCmd"])
+        self.assertIn("---TELEMETRY---", res["bgCmd"])
+        self.assertIn("pmon -c 1", res["fgCmd"])
+        self.assertIn("/dev/nvidia-uvm", res["fuserCmd"])
+        self.assertIn("0000:01:00.1", res["diagCmd"])
+        self.assertEqual(len(res["diagParsed"]), 5)
+        self.assertEqual(res["types"], {"g": "Graphics", "c": "Compute", "cg": "Graphics + Compute"})
 
 
 if __name__ == "__main__":

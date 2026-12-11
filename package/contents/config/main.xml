@@ -43,5 +43,35 @@
         <entry name="sortDescending" type="Bool">
             <default>true</default>
         </entry>
+        <entry name="autoHideWhenSuspended" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="compactBadgeMode" type="String">
+            <default>none</default>
+        </entry>
+        <entry name="monitorActiveInBackground" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="hideSystemProcesses" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="showTelemetryChart" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="tempWarningThreshold" type="Int">
+            <default>75</default>
+        </entry>
+        <entry name="tempCriticalThreshold" type="Int">
+            <default>85</default>
+        </entry>
+        <entry name="notifyOnBatteryWake" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="batteryWakeDelaySec" type="Int">
+            <default>30</default>
+        </entry>
+        <entry name="notifyOnOverheat" type="Bool">
+            <default>false</default>
+        </entry>
     </group>
 </kcfg>

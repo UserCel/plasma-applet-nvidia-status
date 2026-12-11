@@ -7,11 +7,14 @@ import org.kde.kirigami as Kirigami
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.extras as PlasmaExtras
 import org.kde.taskmanager as TaskManager
+import org.kde.quickcharts as Charts
 
 PlasmoidItem {
     id: root
 
-    Plasmoid.status: PlasmaCore.Types.ActiveStatus
+    Plasmoid.status: (plasmoid.configuration && plasmoid.configuration.autoHideWhenSuspended && root.status === "suspended")
+        ? PlasmaCore.Types.PassiveStatus
+        : PlasmaCore.Types.ActiveStatus
     hideOnWindowDeactivate: !Plasmoid.configuration.pinned
 
     Layout.minimumWidth: root.isOnDesktop ? Kirigami.Units.gridUnit * 18 : -1
@@ -31,12 +34,44 @@ PlasmoidItem {
     property double vramTotalMb: 0
     property int gpuTemp: 0
     property var gpuPowerDraw: null
+    property var gpuPowerLimit: null
     property var gpuUtil: null
     property string gpuPstate: ""
+    property var gpuFanSpeed: null
+    property var gpuClockMhz: null
+    property var telemetryHistory: []
+    property var sleepDiagnostics: []
+    property bool onBattery: false
+    property double gpuWakeTimestamp: 0
+    property bool batteryWakeNotified: false
+    property bool overheatNotified: false
+    property double lastBgSmiQueryMs: 0
+    property bool confirmCloseAll: false
     readonly property double vramPercent: vramTotalMb > 0 ? Math.min(100, Math.max(0, (vramUsedMb / vramTotalMb) * 100)) : 0
     property var processHistory: ({})
     property var rawGpuProcesses: []
     property var gpuProcesses: sortProcesses(rawGpuProcesses, sortField, sortDescending)
+    readonly property bool monitorActiveInBackground: plasmoid.configuration && plasmoid.configuration.monitorActiveInBackground !== undefined ? plasmoid.configuration.monitorActiveInBackground : true
+    readonly property bool hideSystemProcesses: plasmoid.configuration && plasmoid.configuration.hideSystemProcesses !== undefined ? plasmoid.configuration.hideSystemProcesses : false
+    readonly property bool showTelemetryChart: plasmoid.configuration && plasmoid.configuration.showTelemetryChart !== undefined ? plasmoid.configuration.showTelemetryChart : true
+    readonly property string compactBadgeMode: (plasmoid.configuration && plasmoid.configuration.compactBadgeMode) || "none"
+    readonly property int tempWarningThreshold: (plasmoid.configuration && plasmoid.configuration.tempWarningThreshold) || 75
+    readonly property int tempCriticalThreshold: (plasmoid.configuration && plasmoid.configuration.tempCriticalThreshold) || 85
+    readonly property bool notifyOnBatteryWake: (plasmoid.configuration && plasmoid.configuration.notifyOnBatteryWake) || false
+    readonly property int batteryWakeDelaySec: (plasmoid.configuration && plasmoid.configuration.batteryWakeDelaySec) || 30
+    readonly property bool notifyOnOverheat: (plasmoid.configuration && plasmoid.configuration.notifyOnOverheat) || false
+    readonly property var visibleGpuProcesses: {
+        if (!root.hideSystemProcesses) return root.gpuProcesses;
+        return root.gpuProcesses.filter(p => root.isUserProcess(p));
+    }
+    readonly property int hiddenSystemProcessCount: Math.max(0, root.gpuProcesses.length - root.visibleGpuProcesses.length)
+    readonly property int activeUserProcessCount: {
+        let count = 0;
+        for (let i = 0; i < root.gpuProcesses.length; i++) {
+            if (root.isUserProcess(root.gpuProcesses[i])) count++;
+        }
+        return count;
+    }
     property string nvidiaSmiPath: ""
     property bool hasNvidiaSmi: nvidiaSmiPath !== ""
     readonly property string getProcessCmd: root.buildProcessCmd(root.nvidiaSmiPath, root.configuredPciAddress)
@@ -61,12 +96,19 @@ PlasmoidItem {
     property int taskModelRevision: 0
     readonly property bool isGpuOnline: status === "active" || status === "unsupported"
 
-    function queryProcessesNow(force) {
-        if (!root.isViewActive || !root.isGpuOnline || !root.hasNvidiaSmi || !root.getProcessCmd) return;
+    function queryProcessesNow(force, includePmon) {
+        const allowBg = root.monitorActiveInBackground && root.isGpuOnline;
+        if ((!root.isViewActive && !allowBg) || !root.isGpuOnline || !root.hasNvidiaSmi) return;
+        const usePmon = (includePmon !== undefined) ? includePmon : root.isViewActive;
+        const cmd = root.buildProcessCmd(root.nvidiaSmiPath, root.configuredPciAddress, usePmon);
+        if (!cmd) return;
         if (root.smiQueryInFlight && !force) return;
         root.smiQueryInFlight = true;
-        gpuProcessesSource.disconnectSource(root.getProcessCmd);
-        gpuProcessesSource.connectSource(root.getProcessCmd);
+        if (!root.isViewActive) {
+            root.lastBgSmiQueryMs = Date.now();
+        }
+        gpuProcessesSource.disconnectSource(cmd);
+        gpuProcessesSource.connectSource(cmd);
     }
 
     onRawConfiguredPciAddressChanged: {
@@ -84,8 +126,14 @@ PlasmoidItem {
         root.vramTotalMb = 0;
         root.gpuTemp = 0;
         root.gpuPowerDraw = null;
+        root.gpuPowerLimit = null;
         root.gpuUtil = null;
         root.gpuPstate = "";
+        root.gpuFanSpeed = null;
+        root.gpuClockMhz = null;
+        root.telemetryHistory = [];
+        root.sleepDiagnostics = [];
+        root.confirmCloseAll = false;
         root.isBackingOff = false;
         root.idleCooldownTicks = 0;
         root.baselineFuserPids = [];
@@ -164,17 +212,108 @@ PlasmoidItem {
         gpuModelSource.connectSource(cmd);
     }
 
-    function buildProcessCmd(smiPath, pciAddr) {
+    function buildProcessCmd(smiPath, pciAddr, includePmon) {
         if (!smiPath) return "";
         const norm = root.normalizePciAddress(pciAddr);
         const target = root.isValidPciAddress(norm) ? " -i " + norm : "";
-        return smiPath + " pmon -c 1" + target + "; echo \"---PROCESSES---\"; " + smiPath + target + "; echo \"---TELEMETRY---\"; " + smiPath + target + " --query-gpu=memory.used,memory.total,temperature.gpu,power.draw,utilization.gpu,pstate --format=csv,noheader,nounits";
+        const usePmon = (includePmon !== false);
+        const pmonPart = usePmon ? (smiPath + " pmon -c 1" + target + "; ") : "";
+        return pmonPart + "echo \"---PROCESSES---\"; " + smiPath + target + "; echo \"---TELEMETRY---\"; " + smiPath + target + " --query-gpu=memory.used,memory.total,temperature.gpu,power.draw,utilization.gpu,pstate,power.limit,fan.speed,clocks.gr --format=csv,noheader,nounits";
     }
 
     function buildFuserCmd(pciAddr) {
         const norm = root.normalizePciAddress(pciAddr);
         const addr = root.isValidPciAddress(norm) ? norm : "0000:01:00.0";
-        return "dev=\"/dev/nvidia$(grep -s 'Device Minor:' /proc/driver/nvidia/gpus/" + addr + "/information 2>/dev/null | awk '{print $NF}')\"; [ -e \"$dev\" ] || dev=\"/dev/nvidia0\"; fuser \"$dev\" /dev/nvidiactl /dev/nvidia-modeset 2>/dev/null";
+        return "dev=\"/dev/nvidia$(grep -s 'Device Minor:' /proc/driver/nvidia/gpus/" + addr + "/information 2>/dev/null | awk '{print $NF}')\"; [ -e \"$dev\" ] || dev=\"/dev/nvidia0\"; fuser \"$dev\" /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm 2>/dev/null";
+    }
+
+    function buildDiagnosticsCmd(pciAddr) {
+        const norm = root.normalizePciAddress(pciAddr);
+        const addr = root.isValidPciAddress(norm) ? norm : "0000:01:00.0";
+        const audioAddr = addr.replace(/\.[0-9a-f]$/, ".1");
+        return "ctrl=$(cat /sys/bus/pci/devices/" + addr + "/power/control 2>/dev/null); " +
+            "[ -n \"$ctrl\" ] && echo \"PM_CONTROL=$ctrl\"; " +
+            "dpm=$(grep -s 'DynamicPowerManagement:' /proc/driver/nvidia/params 2>/dev/null | awk '{print $NF}'); " +
+            "[ -n \"$dpm\" ] && echo \"DPM=$dpm\"; " +
+            "for st in /sys/class/drm/card*-*/status; do " +
+            "  [ -r \"$st\" ] || continue; " +
+            "  [ \"$(cat \"$st\" 2>/dev/null)\" = \"connected\" ] || continue; " +
+            "  conn=$(basename \"$(dirname \"$st\")\"); " +
+            "  card=${conn%%-*}; " +
+            "  devpath=$(readlink -f \"/sys/class/drm/$card/device\" 2>/dev/null); " +
+            "  [ \"$(basename \"$devpath\")\" = \"" + addr + "\" ] && echo \"DISPLAY=$conn\"; " +
+            "done; " +
+            "dev=\"/dev/nvidia$(grep -s 'Device Minor:' /proc/driver/nvidia/gpus/" + addr + "/information 2>/dev/null | awk '{print $NF}')\"; [ -e \"$dev\" ] || dev=\"/dev/nvidia0\"; " +
+            "pids=$(fuser \"$dev\" /dev/nvidiactl /dev/nvidia-modeset /dev/nvidia-uvm 2>/dev/null | tr ' ' '\\n' | grep -E '^[0-9]+$' | sort -u | tr '\\n' ',' | sed 's/,$//'); " +
+            "[ -n \"$pids\" ] && ps -p \"$pids\" -o pid=,comm= 2>/dev/null | sed 's/^ *//' | while read -r p c; do echo \"BLOCKER=$p:$c\"; done; " +
+            "if [ -e \"/sys/bus/pci/devices/" + audioAddr + "/power/runtime_status\" ]; then " +
+            "  ast=$(cat \"/sys/bus/pci/devices/" + audioAddr + "/power/runtime_status\" 2>/dev/null); " +
+            "  [ \"$ast\" = \"active\" ] && echo \"AUDIO_ACTIVE=" + audioAddr + "\"; " +
+            "fi";
+    }
+
+    function parseDiagnosticsOutput(output) {
+        const reasons = [];
+        if (!output) return reasons;
+        const lines = String(output).split("\n");
+        const displays = [];
+        const blockers = [];
+        let pmControl = "";
+        let dpm = "";
+        let audioActive = "";
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (!line) continue;
+            if (line.indexOf("DISPLAY=") === 0) {
+                displays.push(line.substring(8));
+            } else if (line.indexOf("PM_CONTROL=") === 0) {
+                pmControl = line.substring(11).trim();
+            } else if (line.indexOf("DPM=") === 0) {
+                dpm = line.substring(4).trim();
+            } else if (line.indexOf("BLOCKER=") === 0) {
+                blockers.push(line.substring(8).trim());
+            } else if (line.indexOf("AUDIO_ACTIVE=") === 0) {
+                audioActive = line.substring(13).trim();
+            }
+        }
+
+        if (displays.length > 0) {
+            reasons.push({
+                icon: "video-display-symbolic",
+                title: i18n("External display connected"),
+                detail: displays.join(", ")
+            });
+        }
+        if (blockers.length > 0) {
+            reasons.push({
+                icon: "application-x-executable-symbolic",
+                title: i18n("Process holding GPU device"),
+                detail: blockers.join(", ")
+            });
+        }
+        if (audioActive) {
+            reasons.push({
+                icon: "audio-card-symbolic",
+                title: i18n("Companion HDMI audio is active"),
+                detail: audioActive
+            });
+        }
+        if (pmControl && pmControl !== "auto") {
+            reasons.push({
+                icon: "configure-symbolic",
+                title: i18n("Runtime PM control is '%1' (expected 'auto')", pmControl),
+                detail: "/sys/bus/pci/devices/.../power/control"
+            });
+        }
+        if (dpm !== "" && dpm === "0") {
+            reasons.push({
+                icon: "battery-caution-symbolic",
+                title: i18n("DynamicPowerManagement is disabled (0)"),
+                detail: "NVreg_DynamicPowerManagement"
+            });
+        }
+        return reasons;
     }
 
     function parseTelemetryCsv(telemetryOut) {
@@ -205,7 +344,38 @@ PlasmoidItem {
                 pstate = rawPs.toUpperCase();
             }
         }
-        return { usedMb: usedMb, totalMb: totalMb, tempC: tempC, powerW: powerW, utilPct: utilPct, pstate: pstate };
+        let powerLimitW = null;
+        if (tFields.length >= 7) {
+            const rawLim = tFields[6].trim();
+            if (rawLim && rawLim !== "[N/A]" && !isNaN(parseFloat(rawLim))) {
+                powerLimitW = Math.round(parseFloat(rawLim) * 10) / 10;
+            }
+        }
+        let fanSpeedPct = null;
+        if (tFields.length >= 8) {
+            const rawFan = tFields[7].trim();
+            if (rawFan && rawFan !== "[N/A]" && !isNaN(parseFloat(rawFan))) {
+                fanSpeedPct = Math.round(parseFloat(rawFan));
+            }
+        }
+        let gpuClockMhz = null;
+        if (tFields.length >= 9) {
+            const rawClk = tFields[8].trim();
+            if (rawClk && rawClk !== "[N/A]" && !isNaN(parseFloat(rawClk))) {
+                gpuClockMhz = Math.round(parseFloat(rawClk));
+            }
+        }
+        return {
+            usedMb: usedMb,
+            totalMb: totalMb,
+            tempC: tempC,
+            powerW: powerW,
+            utilPct: utilPct,
+            pstate: pstate,
+            powerLimitW: powerLimitW,
+            fanSpeedPct: fanSpeedPct,
+            gpuClockMhz: gpuClockMhz
+        };
     }
 
     function parseProcessData(pmonOut, smiOut, prevHistory) {
@@ -248,7 +418,8 @@ PlasmoidItem {
             if (match) {
                 const pid = match[1];
                 const type = match[2];
-                let name = match[3].trim();
+                const fullName = match[3].trim();
+                let name = fullName;
                 const vram = match[4].trim();
 
                 if (name.lastIndexOf("\\") !== -1) {
@@ -257,7 +428,7 @@ PlasmoidItem {
                     name = name.substring(name.lastIndexOf("/") + 1);
                 }
 
-                processMap[pid] = { pid: pid, type: type, name: name, vram: vram };
+                processMap[pid] = { pid: pid, type: type, name: name, fullName: fullName, vram: vram };
             }
         }
 
@@ -327,7 +498,8 @@ PlasmoidItem {
                 "type": item.type,
                 "sm": finalSm.toString(),
                 "mem": finalMem,
-                "name": name
+                "name": name,
+                "fullName": item.fullName || name
             });
         }
 
@@ -659,6 +831,87 @@ PlasmoidItem {
         processActionSource.connectSource(cmd);
     }
 
+    function closeAllUserProcesses() {
+        const pids = [];
+        for (let i = 0; i < root.gpuProcesses.length; i++) {
+            const p = root.gpuProcesses[i];
+            if (root.isUserProcess(p) && /^\d+$/.test(String(p.pid || ""))) {
+                pids.push(String(p.pid));
+            }
+        }
+        if (pids.length === 0) return;
+        const cmd = "kill " + pids.join(" ");
+        processActionSource.disconnectSource(cmd);
+        processActionSource.connectSource(cmd);
+    }
+
+    function formatProcessType(typeStr) {
+        const t = String(typeStr || "").trim().toUpperCase();
+        if (t === "G") return i18n("Graphics");
+        if (t === "C") return i18n("Compute");
+        if (t === "C+G" || t === "G+C") return i18n("Graphics + Compute");
+        return typeStr || "";
+    }
+
+    function findTaskIndex(pid, procName) {
+        const count = tasksModel ? tasksModel.count : 0;
+        if (count <= 0) return null;
+        const cleanPid = String(pid === undefined || pid === null ? "" : pid).trim();
+        if (cleanPid) {
+            for (let i = 0; i < count; i++) {
+                const idx = tasksModel.index(i, 0);
+                if (String(tasksModel.data(idx, TaskManager.AbstractTasksModel.AppPid) || "") === cleanPid) {
+                    return idx;
+                }
+            }
+        }
+        if (!procName) return null;
+        let base = String(procName).toLowerCase().trim();
+        const lastSlash = Math.max(base.lastIndexOf("/"), base.lastIndexOf("\\"));
+        if (lastSlash !== -1) base = base.substring(lastSlash + 1);
+        base = base.replace(/\.(exe|bin)$/, "").replace(/-bin$/, "");
+        const cleanTarget = base.replace(/[^a-z0-9]/g, "");
+        if (cleanTarget.length < 4) return null;
+        for (let i = 0; i < count; i++) {
+            const idx = tasksModel.index(i, 0);
+            const candidates = [
+                tasksModel.data(idx, TaskManager.AbstractTasksModel.AppId),
+                tasksModel.data(idx, TaskManager.AbstractTasksModel.AppName),
+                tasksModel.data(idx, Qt.DisplayRole)
+            ];
+            for (let j = 0; j < candidates.length; j++) {
+                const c = String(candidates[j] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+                if (c && (c === cleanTarget || (c.length >= 4 && (c.indexOf(cleanTarget) !== -1 || cleanTarget.indexOf(c) !== -1)))) {
+                    return idx;
+                }
+            }
+        }
+        return null;
+    }
+
+    function activateProcessWindow(pid, procName) {
+        const idx = root.findTaskIndex(pid, procName);
+        if (idx && tasksModel && typeof tasksModel.requestActivate === "function") {
+            tasksModel.requestActivate(idx);
+            return true;
+        }
+        return false;
+    }
+
+    function shellQuoteSingle(str) {
+        return "'" + String(str || "").replace(/'/g, "'\\''") + "'";
+    }
+
+    function sendDesktopNotification(title, body, iconName) {
+        const cmd = "command -v notify-send >/dev/null 2>&1 && notify-send -a " +
+            root.shellQuoteSingle(i18n("NVIDIA GPU Status")) +
+            " -i " + root.shellQuoteSingle(iconName || "dialog-warning") +
+            " " + root.shellQuoteSingle(title) +
+            " " + root.shellQuoteSingle(body);
+        notificationSource.disconnectSource(cmd);
+        notificationSource.connectSource(cmd);
+    }
+
     function parseVramInMb(memStr) {
         if (!memStr) return 0;
         const str = memStr.toString().trim();
@@ -711,7 +964,9 @@ PlasmoidItem {
         if (!root.isGpuOnline) return base;
         const parts = [];
         if (root.gpuTemp > 0) parts.push(root.gpuTemp + "°C");
-        if (root.gpuPowerDraw !== null) parts.push(root.gpuPowerDraw + " W");
+        if (root.gpuPowerDraw !== null) {
+            parts.push(root.gpuPowerLimit !== null ? (root.gpuPowerDraw + " / " + root.gpuPowerLimit + " W") : (root.gpuPowerDraw + " W"));
+        }
         if (root.gpuUtil !== null) parts.push(root.gpuUtil + "%");
         if (root.gpuPstate) parts.push(root.gpuPstate);
         if (root.vramTotalMb > 0) parts.push(root.formatVramMb(root.vramUsedMb) + " / " + root.formatVramMb(root.vramTotalMb));
@@ -736,6 +991,12 @@ PlasmoidItem {
         
         hoverEnabled: true
 
+        onContainsMouseChanged: {
+            if (containsMouse && !root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi && !root.isBackingOff) {
+                root.queryProcessesNow(false, false);
+            }
+        }
+
         onPressed: (mouse) => {}
         
         onClicked: (mouse) => {
@@ -747,17 +1008,53 @@ PlasmoidItem {
             anchors.fill: parent
             spacing: Kirigami.Units.smallSpacing
 
-            Kirigami.Icon {
+            Item {
                 Layout.alignment: Qt.AlignCenter
                 implicitWidth: Kirigami.Units.iconSizes.smallMedium
                 implicitHeight: Kirigami.Units.iconSizes.smallMedium
 
-                source: root.isGpuOnline
-                    ? Qt.resolvedUrl("../assets/nvidia-active.svg")
-                    : Qt.resolvedUrl("../assets/nvidia-suspended.svg")
+                Kirigami.Icon {
+                    anchors.fill: parent
+                    source: root.isGpuOnline
+                        ? Qt.resolvedUrl("../assets/nvidia-active.svg")
+                        : Qt.resolvedUrl("../assets/nvidia-suspended.svg")
 
-                isMask: true
-                color: root.statusColor
+                    isMask: true
+                    color: root.statusColor
+                }
+
+                Rectangle {
+                    visible: root.compactBadgeMode === "count" && root.isGpuOnline && root.activeUserProcessCount > 0
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    width: Math.max(height, countBadgeLabel.implicitWidth + 4)
+                    height: Kirigami.Units.gridUnit * 0.7
+                    radius: height / 2
+                    color: Kirigami.Theme.highlightColor
+
+                    PlasmaComponents3.Label {
+                        id: countBadgeLabel
+                        anchors.centerIn: parent
+                        text: root.activeUserProcessCount
+                        color: Kirigami.Theme.highlightedTextColor
+                        font.pixelSize: Math.max(8, parent.height * 0.72)
+                        font.bold: true
+                    }
+                }
+            }
+
+            PlasmaComponents3.Label {
+                visible: root.compactBadgeMode === "telemetry" && root.isGpuOnline && (root.gpuTemp > 0 || root.gpuPowerDraw !== null)
+                text: {
+                    const parts = [];
+                    if (root.gpuTemp > 0) parts.push(root.gpuTemp + "°C");
+                    if (root.gpuPowerDraw !== null) parts.push(Math.round(root.gpuPowerDraw) + "W");
+                    return parts.join(" · ");
+                }
+                color: Kirigami.Theme.textColor
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                font.bold: true
+                Layout.alignment: Qt.AlignVCenter
             }
 
             PlasmaComponents3.Label {
@@ -786,6 +1083,13 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     text: i18n("NVIDIA Status")
                     level: 2
+                }
+                PlasmaComponents3.ToolButton {
+                    visible: root.allowProcessTermination && root.isGpuOnline && root.activeUserProcessCount > 0
+                    icon.name: "edit-clear-all-symbolic"
+                    display: PlasmaComponents3.ToolButton.IconOnly
+                    PlasmaComponents3.ToolTip.text: i18n("Close All GPU Apps")
+                    onClicked: root.confirmCloseAll = !root.confirmCloseAll
                 }
                 PlasmaComponents3.ToolButton {
                     icon.name: "view-refresh-symbolic"
@@ -854,32 +1158,78 @@ PlasmoidItem {
                             font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2
                         }
 
-                        // Telemetry Badges (Temp & Power)
-                        RowLayout {
-                            visible: root.isGpuOnline && root.gpuTemp > 0
+                        // Telemetry Badges (Temp, Power, Util, P-State, Fan, Clock)
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: root.isGpuOnline && (root.gpuTemp > 0 || root.gpuPowerDraw !== null || root.gpuUtil !== null)
                             spacing: Kirigami.Units.smallSpacing
 
                             Rectangle {
-                                implicitWidth: tempLabel.implicitWidth + Kirigami.Units.smallSpacing * 2
-                                implicitHeight: tempLabel.implicitHeight + Kirigami.Units.smallSpacing / 2
+                                visible: root.gpuTemp > 0
+                                implicitWidth: tempRow.implicitWidth + Kirigami.Units.smallSpacing * 2
+                                implicitHeight: tempRow.implicitHeight + Kirigami.Units.smallSpacing / 2
                                 radius: 4
-                                color: Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.15)
+                                color: {
+                                    if (root.gpuTemp >= root.tempCriticalThreshold) {
+                                        return Qt.rgba(Kirigami.Theme.negativeTextColor.r, Kirigami.Theme.negativeTextColor.g, Kirigami.Theme.negativeTextColor.b, 0.22);
+                                    }
+                                    if (root.gpuTemp >= root.tempWarningThreshold) {
+                                        return Qt.rgba(Kirigami.Theme.neutralTextColor.r, Kirigami.Theme.neutralTextColor.g, Kirigami.Theme.neutralTextColor.b, 0.22);
+                                    }
+                                    return Qt.rgba(Kirigami.Theme.highlightColor.r, Kirigami.Theme.highlightColor.g, Kirigami.Theme.highlightColor.b, 0.15);
+                                }
 
-                                PlasmaComponents3.Label {
-                                    id: tempLabel
+                                RowLayout {
+                                    id: tempRow
                                     anchors.centerIn: parent
-                                    text: "🌡️ " + root.gpuTemp + "°C"
-                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
-                                    font.bold: true
+                                    spacing: 3
+
+                                    Kirigami.Icon {
+                                        implicitWidth: Kirigami.Units.iconSizes.small * 0.85
+                                        implicitHeight: Kirigami.Units.iconSizes.small * 0.85
+                                        source: "sensors-temperature-symbolic"
+                                        isMask: true
+                                        color: {
+                                            if (root.gpuTemp >= root.tempCriticalThreshold) return Kirigami.Theme.negativeTextColor;
+                                            if (root.gpuTemp >= root.tempWarningThreshold) return Kirigami.Theme.neutralTextColor;
+                                            return Kirigami.Theme.textColor;
+                                        }
+                                    }
+
+                                    PlasmaComponents3.Label {
+                                        text: root.gpuTemp + "°C"
+                                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                        font.bold: true
+                                        color: {
+                                            if (root.gpuTemp >= root.tempCriticalThreshold) return Kirigami.Theme.negativeTextColor;
+                                            if (root.gpuTemp >= root.tempWarningThreshold) return Kirigami.Theme.neutralTextColor;
+                                            return Kirigami.Theme.textColor;
+                                        }
+                                    }
                                 }
                             }
 
-                            PlasmaComponents3.Label {
-                                text: "⚡ " + root.gpuPowerDraw + " W"
+                            RowLayout {
                                 visible: root.gpuPowerDraw !== null
-                                font.pointSize: Kirigami.Theme.smallFont.pointSize
-                                font.bold: true
-                                opacity: 0.85
+                                spacing: 2
+
+                                Kirigami.Icon {
+                                    implicitWidth: Kirigami.Units.iconSizes.small * 0.85
+                                    implicitHeight: Kirigami.Units.iconSizes.small * 0.85
+                                    source: "battery-charging-symbolic"
+                                    isMask: true
+                                    color: Kirigami.Theme.textColor
+                                    opacity: 0.85
+                                }
+
+                                PlasmaComponents3.Label {
+                                    text: root.gpuPowerLimit !== null
+                                        ? (root.gpuPowerDraw + " / " + root.gpuPowerLimit + " W")
+                                        : (root.gpuPowerDraw + " W")
+                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                    font.bold: true
+                                    opacity: 0.85
+                                }
                             }
 
                             PlasmaComponents3.Label {
@@ -893,6 +1243,20 @@ PlasmoidItem {
                             PlasmaComponents3.Label {
                                 text: root.gpuPstate
                                 visible: root.gpuPstate !== ""
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.65
+                            }
+
+                            PlasmaComponents3.Label {
+                                text: root.gpuFanSpeed + "%"
+                                visible: root.gpuFanSpeed !== null
+                                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                opacity: 0.65
+                            }
+
+                            PlasmaComponents3.Label {
+                                text: root.gpuClockMhz + " MHz"
+                                visible: root.gpuClockMhz !== null
                                 font.pointSize: Kirigami.Theme.smallFont.pointSize
                                 opacity: 0.65
                             }
@@ -948,6 +1312,70 @@ PlasmoidItem {
                 }
             }
 
+            // Rolling GPU Utilization Mini-Chart (Desktop Widget Mode)
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: root.isOnDesktop && root.showTelemetryChart && root.isGpuOnline && root.telemetryHistory.length >= 2
+                spacing: 2
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    PlasmaComponents3.Label {
+                        text: i18n("GPU Utilization History")
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        opacity: 0.7
+                    }
+                    Item { Layout.fillWidth: true }
+                    PlasmaComponents3.Label {
+                        text: root.gpuUtil !== null ? (root.gpuUtil + "%") : ""
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        font.bold: true
+                        opacity: 0.8
+                    }
+                }
+
+                Charts.LineChart {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Kirigami.Units.gridUnit * 2.5
+                    smooth: true
+                    lineWidth: 2
+                    fillOpacity: 0.2
+                    yRange {
+                        from: 0
+                        to: 100
+                        automatic: false
+                    }
+                    valueSources: Charts.ArraySource {
+                        array: root.telemetryHistory
+                    }
+                    colorSource: Charts.SingleValueSource {
+                        value: root.statusColor
+                    }
+                }
+            }
+
+            // Inline Confirmation for "Close All GPU Apps"
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: root.confirmCloseAll && root.activeUserProcessCount > 0
+                type: Kirigami.MessageType.Warning
+                text: i18np("Terminate %1 active GPU application (SIGTERM)?", "Terminate %1 active GPU applications (SIGTERM)?", root.activeUserProcessCount)
+                actions: [
+                    Kirigami.Action {
+                        text: i18n("Terminate All")
+                        icon.name: "process-stop-symbolic"
+                        onTriggered: {
+                            root.confirmCloseAll = false;
+                            root.closeAllUserProcesses();
+                        }
+                    },
+                    Kirigami.Action {
+                        text: i18n("Cancel")
+                        onTriggered: root.confirmCloseAll = false
+                    }
+                ]
+            }
+
             Kirigami.Separator { Layout.fillWidth: true }
 
             // Process List Section
@@ -961,7 +1389,7 @@ PlasmoidItem {
                     id: headerItem
                     width: processList.width
                     height: Kirigami.Units.gridUnit * 1.5
-                    visible: root.gpuProcesses.length > 0
+                    visible: root.visibleGpuProcesses.length > 0
                     
                     readonly property int colWidth: Kirigami.Units.gridUnit * 4.5
                     readonly property int actionWidth: Kirigami.Units.iconSizes.medium
@@ -1061,8 +1489,8 @@ PlasmoidItem {
                     }
                 }
 
-                model: root.isGpuOnline ? root.gpuProcesses : []
-                visible: root.hasNvidiaSmi && root.isGpuOnline && root.gpuProcesses.length > 0
+                model: root.isGpuOnline ? root.visibleGpuProcesses : []
+                visible: root.hasNvidiaSmi && root.isGpuOnline && root.visibleGpuProcesses.length > 0
                 
                 delegate: PlasmaComponents3.ItemDelegate {
                     id: delegateRoot
@@ -1071,6 +1499,20 @@ PlasmoidItem {
                     
                     readonly property int colWidth: Kirigami.Units.gridUnit * 4.5
                     readonly property int margin: Kirigami.Units.largeSpacing
+                    readonly property bool hasWindow: root.findTaskIndex(modelData.pid, modelData.name, root.taskModelRevision) !== null
+
+                    PlasmaComponents3.ToolTip.visible: hovered && ((modelData.fullName && modelData.fullName !== modelData.name) || delegateRoot.hasWindow)
+                    PlasmaComponents3.ToolTip.delay: 500
+                    PlasmaComponents3.ToolTip.text: {
+                        const cmd = modelData.fullName || modelData.name;
+                        return delegateRoot.hasWindow ? (cmd + "\n" + i18n("Click to focus window")) : cmd;
+                    }
+
+                    onClicked: {
+                        if (delegateRoot.hasWindow) {
+                            root.activateProcessWindow(modelData.pid, modelData.name);
+                        }
+                    }
 
                     contentItem: Item {
                         Item {
@@ -1190,10 +1632,11 @@ PlasmoidItem {
                                     elide: Text.ElideRight 
                                 }
                                 PlasmaComponents3.Label { 
-                                    text: "PID: " + modelData.pid + " • " + modelData.type
+                                    text: "PID: " + modelData.pid + " • " + root.formatProcessType(modelData.type)
                                     opacity: 0.6
                                     font.pointSize: Kirigami.Theme.smallFont.pointSize
                                     Layout.fillWidth: true
+                                    elide: Text.ElideRight
                                 }
                             }
                         }
@@ -1204,20 +1647,76 @@ PlasmoidItem {
                     anchors.centerIn: parent
                     text: i18n("No apps currently using GPU")
                     opacity: 0.5
-                    visible: root.isGpuOnline && root.gpuProcesses.length === 0
+                    visible: root.isGpuOnline && root.visibleGpuProcesses.length === 0
                 }
             }
 
-            // Info Placeholders
-            Kirigami.PlaceholderMessage {
+            // Subtle Footer when system processes are hidden
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.isGpuOnline && root.hiddenSystemProcessCount > 0
+                spacing: Kirigami.Units.smallSpacing
+
+                PlasmaComponents3.Label {
+                    text: i18np("%1 system process hidden", "%1 system processes hidden", root.hiddenSystemProcessCount)
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    opacity: 0.65
+                }
+                Item { Layout.fillWidth: true }
+                PlasmaComponents3.ToolButton {
+                    text: i18n("Show")
+                    flat: true
+                    onClicked: plasmoid.configuration.hideSystemProcesses = false
+                }
+            }
+
+            // Info Placeholders & "Why Won't the GPU Sleep?" Diagnostics
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: !processList.visible
-                icon.name: !root.hasNvidiaSmi ? "error-symbolic" : (root.isGpuOnline ? "utilities-system-monitor-symbolic" : "system-suspend-symbolic")
-                text: !root.hasNvidiaSmi ? i18n("nvidia-smi Not Found") : (root.isGpuOnline ? i18n("GPU is Active") : i18n("GPU is Suspended"))
-                explanation: !root.hasNvidiaSmi 
-                    ? i18n("Check your NVIDIA driver installation.") 
-                    : (root.isGpuOnline ? i18n("No active processes detected.") : i18n("Monitoring is paused to save power."))
+                spacing: Kirigami.Units.smallSpacing
+
+                Kirigami.PlaceholderMessage {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: root.sleepDiagnostics.length === 0
+                    icon.name: !root.hasNvidiaSmi ? "error-symbolic" : (root.isGpuOnline ? "utilities-system-monitor-symbolic" : "system-suspend-symbolic")
+                    text: !root.hasNvidiaSmi ? i18n("nvidia-smi Not Found") : (root.isGpuOnline ? i18n("GPU is Active") : i18n("GPU is Suspended"))
+                    explanation: !root.hasNvidiaSmi
+                        ? i18n("Check your NVIDIA driver installation.")
+                        : (root.isGpuOnline
+                            ? (root.hiddenSystemProcessCount > 0
+                                ? i18np("Only %1 hidden system process is active.", "Only %1 hidden system processes are active.", root.hiddenSystemProcessCount)
+                                : (root.sleepDiagnostics.length > 0 ? i18n("Possible reasons keeping the GPU awake:") : i18n("No active processes detected.")))
+                            : i18n("Monitoring is paused to save power."))
+                }
+
+                Repeater {
+                    model: (root.isGpuOnline && root.hasNvidiaSmi) ? root.sleepDiagnostics : []
+                    delegate: RowLayout {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.largeSpacing
+                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                        spacing: Kirigami.Units.smallSpacing
+
+                        Kirigami.Icon {
+                            implicitWidth: Kirigami.Units.iconSizes.small
+                            implicitHeight: Kirigami.Units.iconSizes.small
+                            source: modelData.icon || "dialog-information-symbolic"
+                            isMask: true
+                            color: Kirigami.Theme.textColor
+                            opacity: 0.8
+                        }
+
+                        PlasmaComponents3.Label {
+                            Layout.fillWidth: true
+                            text: modelData.detail ? (modelData.title + " (" + modelData.detail + ")") : modelData.title
+                            font.pointSize: Kirigami.Theme.smallFont.pointSize
+                            opacity: 0.85
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
             }
         }
     }
@@ -1269,8 +1768,17 @@ PlasmoidItem {
                 root.vramTotalMb = 0;
                 root.gpuTemp = 0;
                 root.gpuPowerDraw = null;
+                root.gpuPowerLimit = null;
                 root.gpuUtil = null;
                 root.gpuPstate = "";
+                root.gpuFanSpeed = null;
+                root.gpuClockMhz = null;
+                root.telemetryHistory = [];
+                root.sleepDiagnostics = [];
+                root.gpuWakeTimestamp = 0;
+                root.batteryWakeNotified = false;
+                root.overheatNotified = false;
+                root.confirmCloseAll = false;
                 root.isBackingOff = false;
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
@@ -1281,20 +1789,37 @@ PlasmoidItem {
             } else if (result === "active") {
                 root.statusText = i18n("Active (D0)");
                 if (!wasOnline) {
+                    root.gpuWakeTimestamp = Date.now();
+                    root.batteryWakeNotified = false;
+                    root.overheatNotified = false;
                     root.isBackingOff = false;
                     root.idleCooldownTicks = 0;
                     root.baselineFuserPids = [];
-                    root.wakeRetriesRemaining = 1;
-                    root.queryProcessesNow(true);
+                    if (root.isViewActive) {
+                        root.wakeRetriesRemaining = 1;
+                        root.queryProcessesNow(true, true);
+                    } else if (root.monitorActiveInBackground && root.hasNvidiaSmi) {
+                        // fuser-first on wake while minimized to avoid stretching transient probes
+                        wakeFuserCheckSource.disconnectSource(root.fuserCmd);
+                        wakeFuserCheckSource.connectSource(root.fuserCmd);
+                    }
                 }
             } else if (result === "unsupported") {
                 root.statusText = i18n("Active (Always On)");
                 if (!wasOnline) {
+                    root.gpuWakeTimestamp = Date.now();
+                    root.batteryWakeNotified = false;
+                    root.overheatNotified = false;
                     root.isBackingOff = false;
                     root.idleCooldownTicks = 0;
                     root.baselineFuserPids = [];
-                    root.wakeRetriesRemaining = 1;
-                    root.queryProcessesNow(true);
+                    if (root.isViewActive) {
+                        root.wakeRetriesRemaining = 1;
+                        root.queryProcessesNow(true, true);
+                    } else if (root.monitorActiveInBackground && root.hasNvidiaSmi) {
+                        wakeFuserCheckSource.disconnectSource(root.fuserCmd);
+                        wakeFuserCheckSource.connectSource(root.fuserCmd);
+                    }
                 }
             } else if (result === "resuming") {
                 root.statusText = i18n("Resuming...");
@@ -1333,8 +1858,29 @@ PlasmoidItem {
                     root.vramTotalMb = tParsed.totalMb;
                     root.gpuTemp = tParsed.tempC;
                     root.gpuPowerDraw = tParsed.powerW;
+                    root.gpuPowerLimit = tParsed.powerLimitW;
                     root.gpuUtil = tParsed.utilPct;
                     root.gpuPstate = tParsed.pstate;
+                    root.gpuFanSpeed = tParsed.fanSpeedPct;
+                    root.gpuClockMhz = tParsed.gpuClockMhz;
+
+                    if (tParsed.utilPct !== null) {
+                        const hist = root.telemetryHistory.slice();
+                        hist.push(tParsed.utilPct);
+                        if (hist.length > 30) hist.shift();
+                        root.telemetryHistory = hist;
+                    }
+
+                    if (root.notifyOnOverheat && root.gpuTemp >= root.tempCriticalThreshold && !root.overheatNotified) {
+                        root.overheatNotified = true;
+                        root.sendDesktopNotification(
+                            i18n("NVIDIA GPU Overheat Warning"),
+                            i18n("%1 reached %2°C (threshold: %3°C)", root.cardDisplayName, root.gpuTemp, root.tempCriticalThreshold),
+                            "sensors-temperature-symbolic"
+                        );
+                    } else if (root.overheatNotified && root.gpuTemp > 0 && root.gpuTemp <= root.tempCriticalThreshold - 5) {
+                        root.overheatNotified = false;
+                    }
                 }
 
                 const procParts = mainOut.split("---PROCESSES---");
@@ -1353,6 +1899,11 @@ PlasmoidItem {
                 }
 
                 if (userProcCount === 0) {
+                    if (root.isViewActive && root.isGpuOnline) {
+                        const diagCmd = root.buildDiagnosticsCmd(root.configuredPciAddress);
+                        diagnosticsSource.disconnectSource(diagCmd);
+                        diagnosticsSource.connectSource(diagCmd);
+                    }
                     if (root.wakeRetriesRemaining > 0 && root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi) {
                         root.wakeRetriesRemaining--;
                         root.isBackingOff = false;
@@ -1368,6 +1919,7 @@ PlasmoidItem {
                     root.isBackingOff = false;
                     root.idleCooldownTicks = 0;
                     root.baselineFuserPids = [];
+                    root.sleepDiagnostics = [];
                 }
 
                 root.processHistory = parsedProcs.history;
@@ -1485,28 +2037,85 @@ PlasmoidItem {
                 root.isBackingOff = false;
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
-                root.queryProcessesNow(false);
-            } else {
+                root.queryProcessesNow(false, root.isViewActive);
+            } else if (root.isViewActive) {
                 root.idleCooldownTicks++;
                 if (root.idleCooldownTicks >= root.maxCooldownTicks) {
-                    // Grace window completed: GPU is still active (e.g. external display / desktop GPU)
+                    // Grace window completed in active view: GPU is still active (e.g. external display / desktop GPU)
                     // Resume regular nvidia-smi polling!
                     root.isBackingOff = false;
                     root.idleCooldownTicks = 0;
                     root.baselineFuserPids = [];
-                    root.queryProcessesNow(false);
+                    root.queryProcessesNow(false, true);
                 }
             }
         }
     }
 
+    Plasma5Support.DataSource {
+        id: wakeFuserCheckSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            disconnectSource(sourceName);
+            const stdout = (data["stdout"] || "").trim();
+            const pids = stdout ? stdout.split(/\s+/).filter(Boolean) : [];
+            if (pids.length > 0 && root.isGpuOnline && root.hasNvidiaSmi) {
+                root.isBackingOff = false;
+                root.queryProcessesNow(false, false);
+            } else {
+                // Transient wake with no open /dev/nvidia* handles: stay backed off so D3cold isn't delayed
+                root.isBackingOff = true;
+                root.baselineFuserPids = [];
+            }
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: diagnosticsSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            disconnectSource(sourceName);
+            root.sleepDiagnostics = root.parseDiagnosticsOutput(data["stdout"] || "");
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: batteryStatusSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            disconnectSource(sourceName);
+            const out = (data["stdout"] || "").trim();
+            // If any AC/mains supply reports "1", we are on AC power; otherwise on battery
+            if (out.length > 0) {
+                const lines = out.split(/\s+/);
+                root.onBattery = (lines.indexOf("1") === -1);
+            }
+        }
+    }
+
+    Plasma5Support.DataSource {
+        id: notificationSource
+        engine: "executable"
+        connectedSources: []
+        onNewData: function(sourceName, data) {
+            disconnectSource(sourceName);
+        }
+    }
+
     // Refresh processes when expanded
     onExpandedChanged: (expanded) => {
+        if (!expanded) {
+            root.confirmCloseAll = false;
+            return;
+        }
         if (expanded && root.isGpuOnline && root.hasNvidiaSmi) {
             root.isBackingOff = false;
             root.idleCooldownTicks = 0;
             root.baselineFuserPids = [];
-            root.queryProcessesNow(true);
+            root.queryProcessesNow(true, true);
         }
     }
 
@@ -1551,7 +2160,41 @@ PlasmoidItem {
                     fuserSource.disconnectSource(root.fuserCmd);
                     fuserSource.connectSource(root.fuserCmd);
                 } else {
-                    root.queryProcessesNow(false);
+                    root.queryProcessesNow(false, true);
+                }
+            } else if (!root.isViewActive && root.monitorActiveInBackground && root.isGpuOnline && root.hasNvidiaSmi) {
+                if (root.isBackingOff) {
+                    fuserSource.disconnectSource(root.fuserCmd);
+                    fuserSource.connectSource(root.fuserCmd);
+                } else {
+                    const bgIntervalMs = Math.max(10000, (plasmoid.configuration.updateInterval || 3) * 1000);
+                    if (Date.now() - root.lastBgSmiQueryMs >= bgIntervalMs) {
+                        root.queryProcessesNow(false, false);
+                    }
+                }
+            }
+
+            // Passive battery check & unexpected wake alert
+            if (root.notifyOnBatteryWake && root.isGpuOnline) {
+                const batCmd = "cat /sys/class/power_supply/AC*/online /sys/class/power_supply/ADP*/online 2>/dev/null";
+                batteryStatusSource.disconnectSource(batCmd);
+                batteryStatusSource.connectSource(batCmd);
+
+                if (!root.batteryWakeNotified && root.onBattery && root.gpuWakeTimestamp > 0 &&
+                    (Date.now() - root.gpuWakeTimestamp >= root.batteryWakeDelaySec * 1000)) {
+                    root.batteryWakeNotified = true;
+                    let procSummary = i18n("No active user apps detected");
+                    for (let i = 0; i < root.gpuProcesses.length; i++) {
+                        if (root.isUserProcess(root.gpuProcesses[i])) {
+                            procSummary = i18n("Triggered by %1", root.gpuProcesses[i].name);
+                            break;
+                        }
+                    }
+                    root.sendDesktopNotification(
+                        i18n("NVIDIA GPU Awake on Battery"),
+                        root.cardDisplayName + " — " + procSummary,
+                        "battery-caution-symbolic"
+                    );
                 }
             }
         }

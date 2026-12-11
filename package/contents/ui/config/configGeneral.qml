@@ -24,6 +24,16 @@ ScrollView {
     property alias cfg_suspendedColor: page.cfg_suspendedColor
     property alias cfg_unknownColor: page.cfg_unknownColor
     property alias cfg_resumingColor: page.cfg_resumingColor
+    property alias cfg_autoHideWhenSuspended: page.cfg_autoHideWhenSuspended
+    property alias cfg_compactBadgeMode: page.cfg_compactBadgeMode
+    property alias cfg_monitorActiveInBackground: page.cfg_monitorActiveInBackground
+    property alias cfg_hideSystemProcesses: page.cfg_hideSystemProcesses
+    property alias cfg_showTelemetryChart: page.cfg_showTelemetryChart
+    property alias cfg_tempWarningThreshold: page.cfg_tempWarningThreshold
+    property alias cfg_tempCriticalThreshold: page.cfg_tempCriticalThreshold
+    property alias cfg_notifyOnBatteryWake: page.cfg_notifyOnBatteryWake
+    property alias cfg_batteryWakeDelaySec: page.cfg_batteryWakeDelaySec
+    property alias cfg_notifyOnOverheat: page.cfg_notifyOnOverheat
 
     Kirigami.FormLayout {
         id: page
@@ -38,6 +48,27 @@ ScrollView {
         property alias cfg_updateInterval: updateIntervalSpin.value
         property string cfg_sortField: "sm"
         property alias cfg_sortDescending: sortDescendingCheckBox.checked
+        property alias cfg_autoHideWhenSuspended: autoHideCheckBox.checked
+        property string cfg_compactBadgeMode: "none"
+        property alias cfg_monitorActiveInBackground: monitorBackgroundCheckBox.checked
+        property alias cfg_hideSystemProcesses: hideSystemProcsCheckBox.checked
+        property alias cfg_showTelemetryChart: showTelemetryChartCheckBox.checked
+        property alias cfg_tempWarningThreshold: tempWarningSpin.value
+        property alias cfg_tempCriticalThreshold: tempCriticalSpin.value
+        property alias cfg_notifyOnBatteryWake: notifyBatteryWakeCheckBox.checked
+        property alias cfg_batteryWakeDelaySec: batteryWakeDelaySpin.value
+        property alias cfg_notifyOnOverheat: notifyOverheatCheckBox.checked
+
+        onCfg_compactBadgeModeChanged: {
+            if (compactBadgeCombo.model) {
+                for (let i = 0; i < compactBadgeCombo.model.length; i++) {
+                    if (compactBadgeCombo.model[i].value === cfg_compactBadgeMode) {
+                        compactBadgeCombo.currentIndex = i;
+                        break;
+                    }
+                }
+            }
+        }
 
         onCfg_sortFieldChanged: {
             if (sortFieldCombo.model) {
@@ -171,10 +202,44 @@ ScrollView {
             text: i18n("Show status text in compact mode (panel)")
         }
 
+        ComboBox {
+            id: compactBadgeCombo
+            Kirigami.FormData.label: i18n("Compact Badge:")
+            textRole: "text"
+            model: [
+                { "text": i18n("Icon only"), "value": "none" },
+                { "text": i18n("Active app count"), "value": "count" },
+                { "text": i18n("Live temperature & power"), "value": "telemetry" }
+            ]
+            onActivated: (index) => {
+                page.cfg_compactBadgeMode = model[index].value;
+            }
+            Component.onCompleted: {
+                for (let i = 0; i < model.length; i++) {
+                    if (model[i].value === page.cfg_compactBadgeMode) {
+                        currentIndex = i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        CheckBox {
+            id: autoHideCheckBox
+            Kirigami.FormData.label: i18n("System Tray:")
+            text: i18n("Auto-hide in system tray when GPU is suspended")
+        }
+
         CheckBox {
             id: showGpuModelCheckBox
             Kirigami.FormData.label: i18n("GPU Model:")
             text: i18n("Show GPU model name in header and tooltip")
+        }
+
+        CheckBox {
+            id: showTelemetryChartCheckBox
+            Kirigami.FormData.label: i18n("Telemetry Chart:")
+            text: i18n("Show rolling mini-chart in desktop widget")
         }
 
         SpinBox {
@@ -184,6 +249,12 @@ ScrollView {
             to: 3600
             stepSize: 1
             editable: true
+        }
+
+        CheckBox {
+            id: monitorBackgroundCheckBox
+            Kirigami.FormData.label: i18n("Background Monitoring:")
+            text: i18n("Poll active GPU in background for live tooltip & instant popup")
         }
 
         // --- Process List Options ---
@@ -230,6 +301,58 @@ ScrollView {
             id: sortDescendingCheckBox
             Kirigami.FormData.label: i18n("Sort Order:")
             text: i18n("Sort descending (highest first)")
+        }
+
+        CheckBox {
+            id: hideSystemProcsCheckBox
+            Kirigami.FormData.label: i18n("System Processes:")
+            text: i18n("Hide compositor & system processes (kwin_wayland, plasmashell, Xwayland)")
+        }
+
+        // --- Alerts & Thresholds ---
+        Kirigami.Separator {
+            Kirigami.FormData.isSection: true
+            Kirigami.FormData.label: i18n("Thermal & Battery Alerts")
+        }
+
+        SpinBox {
+            id: tempWarningSpin
+            Kirigami.FormData.label: i18n("Warning Temperature (°C):")
+            from: 40
+            to: 110
+            stepSize: 1
+            editable: true
+        }
+
+        SpinBox {
+            id: tempCriticalSpin
+            Kirigami.FormData.label: i18n("Critical Temperature (°C):")
+            from: 50
+            to: 120
+            stepSize: 1
+            editable: true
+        }
+
+        CheckBox {
+            id: notifyOverheatCheckBox
+            Kirigami.FormData.label: i18n("Overheat Alert:")
+            text: i18n("Send desktop notification when critical temperature is reached")
+        }
+
+        CheckBox {
+            id: notifyBatteryWakeCheckBox
+            Kirigami.FormData.label: i18n("Battery Wake Alert:")
+            text: i18n("Notify if GPU stays awake on battery power")
+        }
+
+        SpinBox {
+            id: batteryWakeDelaySpin
+            Kirigami.FormData.label: i18n("Battery Wake Delay (s):")
+            enabled: notifyBatteryWakeCheckBox.checked
+            from: 5
+            to: 600
+            stepSize: 5
+            editable: true
         }
 
         // --- Status Colors ---
