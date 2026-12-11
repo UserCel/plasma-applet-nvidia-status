@@ -7,4 +7,14 @@ ConfigModel {
         icon: "configure"
         source: "config/configGeneral.qml"
     }
+    ConfigCategory {
+        name: i18n("Processes & Alerts")
+        icon: "preferences-system-notifications"
+        source: "config/configBehavior.qml"
+    }
+    ConfigCategory {
+        name: i18n("Appearance")
+        icon: "preferences-desktop-color"
+        source: "config/configAppearance.qml"
+    }
 }

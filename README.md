@@ -10,10 +10,12 @@ KDE Plasma 6 widget for monitoring NVIDIA GPU power state (`Suspended / D3cold` 
 - **GPU Model Detection**: Automatically detects and displays your clean GPU model name (e.g. `RTX 4060`, `RTX 5060 Ti`) with a toggle in settings.
 - **Process Tracking**: Lists applications using the dGPU with GPU utilization (%) and VRAM memory consumption.
 - **Process Icon Resolution**: Automatically resolves desktop icons for apps, games, tools, and system processes running on the dGPU (native apps, Flatpaks, live KDE Task Manager window icons, Steam library cache, and direct `.exe` icon extraction for Wine/Bottles/Proton/Lutris games).
-- **Flexible Display Modes**: Use as a compact panel applet or place directly on your desktop / secondary monitor as a floating widget, with a rich hover tooltip showing live telemetry and active app count.
-- **GPU Telemetry & VRAM Meter**: Visual progress bar for total dGPU VRAM allocation along with live temperature (°C), power draw (Watts), overall GPU utilization (%), and performance state (`P0`–`P8`).
-- **Process Management**: Directly terminate (`SIGTERM`) or force kill (`SIGKILL`) user applications keeping the dGPU awake (with safe protection for system processes like `kwin_wayland` and a settings toggle to enable/disable).
-- **Smart Power Guardian**: Automatically pauses polling when user applications close, allowing the dGPU to enter `D3cold` sleep state even while keeping the process list view open. Filters out background desktop compositor tasks (`kwin_wayland`, `plasmashell`).
+- **Flexible Display Modes**: Works natively as a **System Tray** applet (auto-hides into `^` when suspended under *Shown when relevant*), a standalone panel widget, or a floating desktop widget—with optional compact panel badges (active app count or `°C · W`) and a live hover tooltip.
+- **"Why Won't the GPU Sleep?" Diagnostics**: When the GPU is active (`D0`) with zero detected CUDA/graphics apps, passively checks DRM external displays, non-CUDA `fuser` device blockers, companion HDMI audio state, `power/control`, and `DynamicPowerManagement` without waking the GPU.
+- **GPU Telemetry, VRAM Meter & Mini-Chart**: Visual progress bar for total dGPU VRAM allocation along with live temperature (°C with warning/critical states), power draw & power limit (Watts), overall GPU utilization (%), performance state (`P0`–`P8`), fan speed (%), GPU clock (MHz), and a rolling utilization mini-chart in desktop widget mode.
+- **Process Management**: Click a process row to focus its window, terminate (`SIGTERM`) or force kill (`SIGKILL`) individual user apps, or use **Close All GPU Apps** (with confirmation). Supports hiding system/compositor processes (`kwin_wayland`, `plasmashell`, `Xwayland`) into a compact footer.
+- **Smart Power Guardian & Background Monitoring**: Automatically pauses polling when user applications close (monitoring `/dev/nvidia*` and `/dev/nvidia-uvm` passively via `fuser`) so the dGPU enters `D3cold` sleep. Optional lightweight background polling keeps tooltips and badges fresh without `pmon` overhead or stretching brief probes.
+- **Thermal & Battery Alerts**: Optional desktop notifications when the GPU reaches a critical temperature or stays awake on battery power past a configurable delay.
 - **Configurable Process Sorting**: Sort processes by GPU Usage (SM %), VRAM allocation, or Process Name with ascending/descending toggles.
 - **Proton / DXVK Support**: Accurately tracks GPU percentage for Vulkan and Direct3D games.
 - **Dynamic Discovery**: Automatically detects `nvidia-smi` across system and user binary paths.
@@ -43,18 +45,19 @@ Alternatively, view or download it directly from the [KDE Store](https://store.k
    ```bash
    kpackagetool6 -t Plasma/Applet -i package/
    ```
-   *To update an existing installation:*
+   *To update an existing installation (preserving System Tray visibility settings):*
    ```bash
+   systemctl --user stop plasma-plasmashell
    kpackagetool6 -t Plasma/Applet -u package/
-   systemctl --user restart plasma-plasmashell
+   systemctl --user start plasma-plasmashell
    ```
 
 ## Configuration
-- **PCI Address**: Automatically detected, with support for multi-GPU setups.
-- **GPU Model Display**: Toggle display of the GPU model name in header and tooltip.
-- **Polling Interval**: Adjustable from settings (default: 3 seconds).
-- **Appearance & Toggles**: Customizable colors for different power states, toggleable panel text, process termination toggle, and process icons toggle.
-- **Process Sorting**: Click list column headers to sort by Process Name, GPU %, or VRAM.
+Settings are organized into three tabs:
+- **General**: Panel layout & compact badge mode (icon only, app count, or `°C · W`), GPU model display, desktop utilization mini-chart, polling interval, background monitoring toggle, and multi-GPU PCI address selection.
+- **Processes & Alerts**: Process termination toggle, app icons, default sorting & order, hide system processes toggle, thermal warning/critical thresholds & overheat notifications, and battery wake notifications.
+- **Appearance**: Customizable colors for `Active (D0)`, `Suspended (D3cold)`, `Resuming/Suspending`, and `Unknown` states.
+- **System Tray Visibility**: In **Configure System Tray → Entries**, set **NVIDIA Status** to **Shown when relevant** (auto-hides into `^` when suspended), **Always shown**, or **Always hidden**.
 
 ## License
 GPL-3.0-or-later

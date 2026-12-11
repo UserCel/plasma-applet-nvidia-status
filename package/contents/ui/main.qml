@@ -12,7 +12,10 @@ import org.kde.quickcharts as Charts
 PlasmoidItem {
     id: root
 
-    Plasmoid.status: (plasmoid.configuration && plasmoid.configuration.autoHideWhenSuspended && root.status === "suspended")
+    Plasmoid.icon: root.isGpuOnline
+        ? Qt.resolvedUrl("../assets/nvidia-active.svg")
+        : Qt.resolvedUrl("../assets/nvidia-suspended.svg")
+    Plasmoid.status: root.status === "suspended"
         ? PlasmaCore.Types.PassiveStatus
         : PlasmaCore.Types.ActiveStatus
     hideOnWindowDeactivate: !Plasmoid.configuration.pinned
@@ -977,30 +980,64 @@ PlasmoidItem {
     // --- Desktop / Panel Representation Helper ---
     readonly property bool isOnDesktop: Plasmoid.location === PlasmaCore.Types.Floating || Plasmoid.location === PlasmaCore.Types.Desktop || Plasmoid.formFactor === PlasmaCore.Types.Planar
     readonly property bool isViewActive: root.expanded || isOnDesktop
+    readonly property bool containmentDrawsHeading: Boolean(Plasmoid.containmentDisplayHints & PlasmaCore.Types.ContainmentDrawsPlasmoidHeading)
+
+    function refreshNow() {
+        const addr = root.configuredPciAddress;
+        if (root.isValidPciAddress(addr)) {
+            gpuStatusSource.disconnectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
+            gpuStatusSource.connectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
+        }
+        root.isBackingOff = false;
+        root.idleCooldownTicks = 0;
+        root.baselineFuserPids = [];
+        root.queryProcessesNow(true, true);
+    }
+
+    Plasmoid.contextualActions: [
+        PlasmaCore.Action {
+            text: i18n("Refresh Now")
+            icon.name: "view-refresh-symbolic"
+            onTriggered: root.refreshNow()
+        },
+        PlasmaCore.Action {
+            visible: root.allowProcessTermination && root.isGpuOnline && root.activeUserProcessCount > 0
+            text: i18n("Close All GPU Apps")
+            icon.name: "edit-clear-all-symbolic"
+            onTriggered: root.confirmCloseAll = !root.confirmCloseAll
+        }
+    ]
 
     // --- Representations ---
-    preferredRepresentation: isOnDesktop ? fullRepresentation : compactRepresentation
+    preferredRepresentation: isOnDesktop ? fullRepresentation : null
 
-    compactRepresentation: MouseArea {
+    compactRepresentation: Item {
         id: compactRoot
-        
-        readonly property bool isVertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
-        
-        Layout.preferredWidth:  isVertical ? -1 : layout.implicitWidth
-        Layout.preferredHeight: isVertical ? layout.implicitHeight : -1
-        
-        hoverEnabled: true
 
-        onContainsMouseChanged: {
-            if (containsMouse && !root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi && !root.isBackingOff) {
-                root.queryProcessesNow(false, false);
+        readonly property bool isVertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
+
+        Layout.preferredWidth: isVertical ? -1 : layout.implicitWidth
+        Layout.preferredHeight: isVertical ? layout.implicitHeight : -1
+
+        HoverHandler {
+            onHoveredChanged: {
+                if (hovered && !root.isViewActive && root.isGpuOnline && root.hasNvidiaSmi && !root.isBackingOff) {
+                    root.queryProcessesNow(false, false);
+                }
             }
         }
 
-        onPressed: (mouse) => {}
-        
-        onClicked: (mouse) => {
-            root.expanded = !root.expanded;
+        MouseArea {
+            anchors.fill: parent
+            property bool wasExpanded: false
+
+            onPressed: (mouse) => {
+                wasExpanded = root.expanded;
+            }
+
+            onClicked: (mouse) => {
+                root.expanded = !wasExpanded;
+            }
         }
 
         RowLayout {
@@ -1075,10 +1112,13 @@ PlasmoidItem {
         implicitHeight: Kirigami.Units.gridUnit * 20
 
         header: PlasmaExtras.PlasmoidHeading {
-            contentHeight: headerLayout.implicitHeight
+            visible: !root.containmentDrawsHeading
+            height: visible ? implicitHeight : 0
+            contentHeight: visible ? headerLayout.implicitHeight : 0
             RowLayout {
                 id: headerLayout
                 anchors.fill: parent
+                visible: !root.containmentDrawsHeading
                 PlasmaExtras.Heading {
                     Layout.fillWidth: true
                     text: i18n("NVIDIA Status")
@@ -1095,17 +1135,7 @@ PlasmoidItem {
                     icon.name: "view-refresh-symbolic"
                     display: PlasmaComponents3.ToolButton.IconOnly
                     PlasmaComponents3.ToolTip.text: i18n("Refresh Now")
-                    onClicked: {
-                        const addr = root.configuredPciAddress;
-                        if (root.isValidPciAddress(addr)) {
-                            gpuStatusSource.disconnectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
-                            gpuStatusSource.connectSource("cat /sys/bus/pci/devices/" + addr + "/power/runtime_status");
-                        }
-                        root.isBackingOff = false;
-                        root.idleCooldownTicks = 0;
-                        root.baselineFuserPids = [];
-                        root.queryProcessesNow(true);
-                    }
+                    onClicked: root.refreshNow()
                 }
                 PlasmaComponents3.ToolButton {
                     icon.name: "configure-symbolic"

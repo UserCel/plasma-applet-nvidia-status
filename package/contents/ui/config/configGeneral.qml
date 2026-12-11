@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasma5support as Plasma5Support
 
@@ -9,31 +8,16 @@ ScrollView {
     id: scrollRoot
     contentWidth: availableWidth
     implicitWidth: Math.max(Kirigami.Units.gridUnit * 34, page.implicitWidth + Kirigami.Units.largeSpacing * 2)
-    implicitHeight: Math.min(Kirigami.Units.gridUnit * 50, page.implicitHeight + Kirigami.Units.largeSpacing * 4)
+    implicitHeight: Math.min(Kirigami.Units.gridUnit * 46, page.implicitHeight + Kirigami.Units.largeSpacing * 4)
 
     // Standard Plasma config properties exposed at root level
     property alias cfg_pciAddress: page.cfg_pciAddress
     property alias cfg_showTextInCompact: page.cfg_showTextInCompact
-    property alias cfg_allowProcessTermination: page.cfg_allowProcessTermination
-    property alias cfg_showProcessIcons: page.cfg_showProcessIcons
     property alias cfg_showGpuModel: page.cfg_showGpuModel
     property alias cfg_updateInterval: page.cfg_updateInterval
-    property alias cfg_sortField: page.cfg_sortField
-    property alias cfg_sortDescending: page.cfg_sortDescending
-    property alias cfg_activeColor: page.cfg_activeColor
-    property alias cfg_suspendedColor: page.cfg_suspendedColor
-    property alias cfg_unknownColor: page.cfg_unknownColor
-    property alias cfg_resumingColor: page.cfg_resumingColor
-    property alias cfg_autoHideWhenSuspended: page.cfg_autoHideWhenSuspended
     property alias cfg_compactBadgeMode: page.cfg_compactBadgeMode
     property alias cfg_monitorActiveInBackground: page.cfg_monitorActiveInBackground
-    property alias cfg_hideSystemProcesses: page.cfg_hideSystemProcesses
     property alias cfg_showTelemetryChart: page.cfg_showTelemetryChart
-    property alias cfg_tempWarningThreshold: page.cfg_tempWarningThreshold
-    property alias cfg_tempCriticalThreshold: page.cfg_tempCriticalThreshold
-    property alias cfg_notifyOnBatteryWake: page.cfg_notifyOnBatteryWake
-    property alias cfg_batteryWakeDelaySec: page.cfg_batteryWakeDelaySec
-    property alias cfg_notifyOnOverheat: page.cfg_notifyOnOverheat
 
     Kirigami.FormLayout {
         id: page
@@ -42,22 +26,11 @@ ScrollView {
         // Standard Plasma config properties
         property alias cfg_pciAddress: pciAddressField.text
         property alias cfg_showTextInCompact: showTextInCompact.checked
-        property alias cfg_allowProcessTermination: allowProcessTerminationCheckBox.checked
-        property alias cfg_showProcessIcons: showProcessIconsCheckBox.checked
         property alias cfg_showGpuModel: showGpuModelCheckBox.checked
         property alias cfg_updateInterval: updateIntervalSpin.value
-        property string cfg_sortField: "sm"
-        property alias cfg_sortDescending: sortDescendingCheckBox.checked
-        property alias cfg_autoHideWhenSuspended: autoHideCheckBox.checked
         property string cfg_compactBadgeMode: "none"
         property alias cfg_monitorActiveInBackground: monitorBackgroundCheckBox.checked
-        property alias cfg_hideSystemProcesses: hideSystemProcsCheckBox.checked
         property alias cfg_showTelemetryChart: showTelemetryChartCheckBox.checked
-        property alias cfg_tempWarningThreshold: tempWarningSpin.value
-        property alias cfg_tempCriticalThreshold: tempCriticalSpin.value
-        property alias cfg_notifyOnBatteryWake: notifyBatteryWakeCheckBox.checked
-        property alias cfg_batteryWakeDelaySec: batteryWakeDelaySpin.value
-        property alias cfg_notifyOnOverheat: notifyOverheatCheckBox.checked
 
         onCfg_compactBadgeModeChanged: {
             if (compactBadgeCombo.model) {
@@ -70,52 +43,9 @@ ScrollView {
             }
         }
 
-        onCfg_sortFieldChanged: {
-            if (sortFieldCombo.model) {
-                for (let i = 0; i < sortFieldCombo.model.length; i++) {
-                    if (sortFieldCombo.model[i].value === cfg_sortField) {
-                        sortFieldCombo.currentIndex = i;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Color properties bound manually
-        property color cfg_activeColor: "#76b900"
-        property color cfg_suspendedColor: "#888888"
-        property color cfg_unknownColor: "#ffaa00"
-        property color cfg_resumingColor: "#3daee9"
-
         // Internal GPU detection state
         property var gpuList: []
         property bool searching: false
-
-        // --- Color Dialogs ---
-        ColorDialog {
-            id: activeColorDialog
-            title: i18n("Pick Active State Color")
-            selectedColor: page.cfg_activeColor
-            onAccepted: page.cfg_activeColor = selectedColor
-        }
-        ColorDialog {
-            id: suspendedColorDialog
-            title: i18n("Pick Suspended State Color")
-            selectedColor: page.cfg_suspendedColor
-            onAccepted: page.cfg_suspendedColor = selectedColor
-        }
-        ColorDialog {
-            id: unknownColorDialog
-            title: i18n("Pick Unknown State Color")
-            selectedColor: page.cfg_unknownColor
-            onAccepted: page.cfg_unknownColor = selectedColor
-        }
-        ColorDialog {
-            id: resumingColorDialog
-            title: i18n("Pick Resuming State Color")
-            selectedColor: page.cfg_resumingColor
-            onAccepted: page.cfg_resumingColor = selectedColor
-        }
 
         function normalizePciAddress(raw) {
             if (!raw) return "";
@@ -225,12 +155,6 @@ ScrollView {
         }
 
         CheckBox {
-            id: autoHideCheckBox
-            Kirigami.FormData.label: i18n("System Tray:")
-            text: i18n("Auto-hide in system tray when GPU is suspended")
-        }
-
-        CheckBox {
             id: showGpuModelCheckBox
             Kirigami.FormData.label: i18n("GPU Model:")
             text: i18n("Show GPU model name in header and tooltip")
@@ -255,190 +179,6 @@ ScrollView {
             id: monitorBackgroundCheckBox
             Kirigami.FormData.label: i18n("Background Monitoring:")
             text: i18n("Poll active GPU in background for live tooltip & instant popup")
-        }
-
-        // --- Process List Options ---
-        Kirigami.Separator {
-            Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("Process List & Actions")
-        }
-
-        CheckBox {
-            id: allowProcessTerminationCheckBox
-            Kirigami.FormData.label: i18n("Process Termination:")
-            text: i18n("Allow terminating processes (Terminate / Force Kill)")
-        }
-
-        CheckBox {
-            id: showProcessIconsCheckBox
-            Kirigami.FormData.label: i18n("Process Icons:")
-            text: i18n("Show application icons in process list")
-        }
-
-        ComboBox {
-            id: sortFieldCombo
-            Kirigami.FormData.label: i18n("Default Sort By:")
-            textRole: "text"
-            model: [
-                { "text": i18n("GPU Usage (SM %)"), "value": "sm" },
-                { "text": i18n("Memory Usage (VRAM)"), "value": "mem" },
-                { "text": i18n("Process Name"), "value": "name" }
-            ]
-            onActivated: (index) => {
-                page.cfg_sortField = model[index].value;
-            }
-            Component.onCompleted: {
-                for (let i = 0; i < model.length; i++) {
-                    if (model[i].value === page.cfg_sortField) {
-                        currentIndex = i;
-                        break;
-                    }
-                }
-            }
-        }
-
-        CheckBox {
-            id: sortDescendingCheckBox
-            Kirigami.FormData.label: i18n("Sort Order:")
-            text: i18n("Sort descending (highest first)")
-        }
-
-        CheckBox {
-            id: hideSystemProcsCheckBox
-            Kirigami.FormData.label: i18n("System Processes:")
-            text: i18n("Hide compositor & system processes (kwin_wayland, plasmashell, Xwayland)")
-        }
-
-        // --- Alerts & Thresholds ---
-        Kirigami.Separator {
-            Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("Thermal & Battery Alerts")
-        }
-
-        SpinBox {
-            id: tempWarningSpin
-            Kirigami.FormData.label: i18n("Warning Temperature (°C):")
-            from: 40
-            to: 110
-            stepSize: 1
-            editable: true
-        }
-
-        SpinBox {
-            id: tempCriticalSpin
-            Kirigami.FormData.label: i18n("Critical Temperature (°C):")
-            from: 50
-            to: 120
-            stepSize: 1
-            editable: true
-        }
-
-        CheckBox {
-            id: notifyOverheatCheckBox
-            Kirigami.FormData.label: i18n("Overheat Alert:")
-            text: i18n("Send desktop notification when critical temperature is reached")
-        }
-
-        CheckBox {
-            id: notifyBatteryWakeCheckBox
-            Kirigami.FormData.label: i18n("Battery Wake Alert:")
-            text: i18n("Notify if GPU stays awake on battery power")
-        }
-
-        SpinBox {
-            id: batteryWakeDelaySpin
-            Kirigami.FormData.label: i18n("Battery Wake Delay (s):")
-            enabled: notifyBatteryWakeCheckBox.checked
-            from: 5
-            to: 600
-            stepSize: 5
-            editable: true
-        }
-
-        // --- Status Colors ---
-        Kirigami.Separator {
-            Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("Status Colors")
-        }
-
-        RowLayout {
-            Kirigami.FormData.label: i18n("Active (D0):")
-            spacing: Kirigami.Units.smallSpacing
-
-            Kirigami.Icon {
-                id: activePreview
-                implicitWidth: Kirigami.Units.iconSizes.medium
-                implicitHeight: Kirigami.Units.iconSizes.medium
-                source: Qt.resolvedUrl("../../assets/nvidia-active.svg")
-                isMask: true
-                color: page.cfg_activeColor
-                
-                MouseArea { anchors.fill: parent; onClicked: activeColorDialog.open() }
-            }
-            Label { text: page.cfg_activeColor; opacity: 0.7; font.family: "monospace" }
-        }
-
-        RowLayout {
-            Kirigami.FormData.label: i18n("Suspended (D3cold):")
-            spacing: Kirigami.Units.smallSpacing
-
-            Kirigami.Icon {
-                id: suspendedPreview
-                implicitWidth: Kirigami.Units.iconSizes.medium
-                implicitHeight: Kirigami.Units.iconSizes.medium
-                source: Qt.resolvedUrl("../../assets/nvidia-suspended.svg")
-                isMask: true
-                color: page.cfg_suspendedColor
-                
-                MouseArea { anchors.fill: parent; onClicked: suspendedColorDialog.open() }
-            }
-            Label { text: page.cfg_suspendedColor; opacity: 0.7; font.family: "monospace" }
-        }
-
-        RowLayout {
-            Kirigami.FormData.label: i18n("Resuming/Suspending:")
-            spacing: Kirigami.Units.smallSpacing
-
-            Kirigami.Icon {
-                id: resumingPreview
-                implicitWidth: Kirigami.Units.iconSizes.medium
-                implicitHeight: Kirigami.Units.iconSizes.medium
-                source: Qt.resolvedUrl("../../assets/nvidia-suspended.svg")
-                isMask: true
-                color: page.cfg_resumingColor
-                
-                MouseArea { anchors.fill: parent; onClicked: resumingColorDialog.open() }
-            }
-            Label { text: page.cfg_resumingColor; opacity: 0.7; font.family: "monospace" }
-        }
-
-        RowLayout {
-            Kirigami.FormData.label: i18n("Unknown:")
-            spacing: Kirigami.Units.smallSpacing
-
-            Kirigami.Icon {
-                id: unknownPreview
-                implicitWidth: Kirigami.Units.iconSizes.medium
-                implicitHeight: Kirigami.Units.iconSizes.medium
-                source: Qt.resolvedUrl("../../assets/nvidia-suspended.svg")
-                isMask: true
-                color: page.cfg_unknownColor
-                
-                MouseArea { anchors.fill: parent; onClicked: unknownColorDialog.open() }
-            }
-            Label { text: page.cfg_unknownColor; opacity: 0.7; font.family: "monospace" }
-        }
-
-        Button {
-            Kirigami.FormData.label: ""
-            text: i18n("Restore Defaults")
-            icon.name: "edit-undo"
-            onClicked: {
-                page.cfg_activeColor = "#76b900";
-                page.cfg_suspendedColor = "#888888";
-                page.cfg_unknownColor = "#ffaa00";
-                page.cfg_resumingColor = "#3daee9";
-            }
         }
 
         // --- GPU Selection ---

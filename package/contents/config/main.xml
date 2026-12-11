@@ -43,9 +43,6 @@
         <entry name="sortDescending" type="Bool">
             <default>true</default>
         </entry>
-        <entry name="autoHideWhenSuspended" type="Bool">
-            <default>false</default>
-        </entry>
         <entry name="compactBadgeMode" type="String">
             <default>none</default>
         </entry>
