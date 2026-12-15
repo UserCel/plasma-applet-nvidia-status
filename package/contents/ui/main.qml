@@ -1107,6 +1107,7 @@ PlasmoidItem {
 
     fullRepresentation: PlasmaExtras.Representation {
         id: fullRep
+        collapseMarginsHint: true
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
         Layout.minimumHeight: Kirigami.Units.gridUnit * 16
         implicitWidth: Kirigami.Units.gridUnit * 22
@@ -1158,8 +1159,11 @@ PlasmoidItem {
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: Kirigami.Units.largeSpacing
-            spacing: Kirigami.Units.largeSpacing
+            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.rightMargin: Kirigami.Units.largeSpacing
+            anchors.topMargin: Kirigami.Units.smallSpacing
+            anchors.bottomMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.mediumSpacing
 
             // Dynamic Status Card & Telemetry
             RowLayout {
