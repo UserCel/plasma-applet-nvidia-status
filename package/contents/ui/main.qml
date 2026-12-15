@@ -1683,49 +1683,66 @@ PlasmoidItem {
             }
 
             // Info Placeholders & "Why Won't the GPU Sleep?" Diagnostics
-            ColumnLayout {
+            PlasmaComponents3.ScrollView {
+                id: infoScrollView
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumHeight: 0
                 visible: !processList.visible
-                spacing: Kirigami.Units.smallSpacing
+                clip: true
+                PlasmaComponents3.ScrollBar.horizontal.policy: PlasmaComponents3.ScrollBar.AlwaysOff
 
-                Kirigami.PlaceholderMessage {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: root.sleepDiagnostics.length === 0
-                    icon.name: !root.hasNvidiaSmi ? "error-symbolic" : (root.isGpuOnline ? "utilities-system-monitor-symbolic" : "system-suspend-symbolic")
-                    text: !root.hasNvidiaSmi ? i18n("nvidia-smi Not Found") : (root.isGpuOnline ? i18n("GPU is Active") : i18n("GPU is Suspended"))
-                    explanation: !root.hasNvidiaSmi
-                        ? i18n("Check your NVIDIA driver installation.")
-                        : (root.isGpuOnline
-                            ? (root.hiddenSystemProcessCount > 0
-                                ? i18np("Only %1 hidden system process is active.", "Only %1 hidden system processes are active.", root.hiddenSystemProcessCount)
-                                : (root.sleepDiagnostics.length > 0 ? i18n("Possible reasons keeping the GPU awake:") : i18n("No active processes detected.")))
-                            : i18n("Monitoring is paused to save power."))
-                }
+                Flickable {
+                    id: infoFlickable
+                    contentWidth: width
+                    contentHeight: infoColumn.implicitHeight
+                    boundsBehavior: Flickable.StopAtBounds
 
-                Repeater {
-                    model: (root.isGpuOnline && root.hasNvidiaSmi) ? root.sleepDiagnostics : []
-                    delegate: RowLayout {
-                        Layout.fillWidth: true
-                        Layout.leftMargin: Kirigami.Units.largeSpacing
-                        Layout.rightMargin: Kirigami.Units.largeSpacing
+                    ColumnLayout {
+                        id: infoColumn
+                        width: infoFlickable.width
+                        height: Math.max(implicitHeight, infoFlickable.height)
                         spacing: Kirigami.Units.smallSpacing
 
-                        Kirigami.Icon {
-                            implicitWidth: Kirigami.Units.iconSizes.small
-                            implicitHeight: Kirigami.Units.iconSizes.small
-                            source: modelData.icon || "dialog-information-symbolic"
-                            isMask: true
-                            color: Kirigami.Theme.textColor
-                            opacity: 0.8
+                        Kirigami.PlaceholderMessage {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: root.sleepDiagnostics.length === 0
+                            icon.name: !root.hasNvidiaSmi ? "error-symbolic" : (root.isGpuOnline ? "utilities-system-monitor-symbolic" : "system-suspend-symbolic")
+                            text: !root.hasNvidiaSmi ? i18n("nvidia-smi Not Found") : (root.isGpuOnline ? i18n("GPU is Active") : i18n("GPU is Suspended"))
+                            explanation: !root.hasNvidiaSmi
+                                ? i18n("Check your NVIDIA driver installation.")
+                                : (root.isGpuOnline
+                                    ? (root.hiddenSystemProcessCount > 0
+                                        ? i18np("Only %1 hidden system process is active.", "Only %1 hidden system processes are active.", root.hiddenSystemProcessCount)
+                                        : (root.sleepDiagnostics.length > 0 ? i18n("Possible reasons keeping the GPU awake:") : i18n("No active processes detected.")))
+                                    : i18n("Monitoring is paused to save power."))
                         }
 
-                        PlasmaComponents3.Label {
-                            Layout.fillWidth: true
-                            text: modelData.detail ? (modelData.title + " (" + modelData.detail + ")") : modelData.title
-                            font.pointSize: Kirigami.Theme.smallFont.pointSize
-                            opacity: 0.85
-                            wrapMode: Text.WordWrap
+                        Repeater {
+                            model: (root.isGpuOnline && root.hasNvidiaSmi) ? root.sleepDiagnostics : []
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Kirigami.Units.largeSpacing
+                                Layout.rightMargin: Kirigami.Units.largeSpacing
+                                spacing: Kirigami.Units.smallSpacing
+
+                                Kirigami.Icon {
+                                    implicitWidth: Kirigami.Units.iconSizes.small
+                                    implicitHeight: Kirigami.Units.iconSizes.small
+                                    source: modelData.icon || "dialog-information-symbolic"
+                                    isMask: true
+                                    color: Kirigami.Theme.textColor
+                                    opacity: 0.8
+                                }
+
+                                PlasmaComponents3.Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.detail ? (modelData.title + " (" + modelData.detail + ")") : modelData.title
+                                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                                    opacity: 0.85
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
                         }
                     }
                 }
