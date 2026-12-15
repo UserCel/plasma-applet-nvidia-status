@@ -2088,16 +2088,6 @@ PlasmoidItem {
                 root.idleCooldownTicks = 0;
                 root.baselineFuserPids = [];
                 root.queryProcessesNow(false, root.isViewActive);
-            } else if (root.isViewActive) {
-                root.idleCooldownTicks++;
-                if (root.idleCooldownTicks >= root.maxCooldownTicks) {
-                    // Grace window completed in active view: GPU is still active (e.g. external display / desktop GPU)
-                    // Resume regular nvidia-smi polling!
-                    root.isBackingOff = false;
-                    root.idleCooldownTicks = 0;
-                    root.baselineFuserPids = [];
-                    root.queryProcessesNow(false, true);
-                }
             }
         }
     }

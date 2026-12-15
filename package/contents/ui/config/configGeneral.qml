@@ -61,15 +61,15 @@ ScrollView {
         }
 
         function buildDetectGpusCmd() {
-            return "out=$(lspci -d 10de:: -D 2>/dev/null | grep -E 'VGA|3D'); " +
-                "if [ -n \"$out\" ]; then printf '%s\\n' \"$out\"; else " +
-                "  for info in /proc/driver/nvidia/gpus/*/information; do " +
-                "    [ -f \"$info\" ] || continue; " +
-                "    addr=$(basename \"$(dirname \"$info\")\"); " +
-                "    model=$(grep -s '^Model:' \"$info\" 2>/dev/null | sed 's/Model:[ \\t]*//'); " +
-                "    echo \"$addr: [$model]\"; " +
-                "  done; " +
-                "fi";
+            return "found=0; " +
+                "for info in /proc/driver/nvidia/gpus/*/information; do " +
+                "  [ -f \"$info\" ] || continue; " +
+                "  found=1; " +
+                "  addr=$(basename \"$(dirname \"$info\")\"); " +
+                "  model=$(grep -s '^Model:' \"$info\" 2>/dev/null | sed 's/Model:[ \\t]*//'); " +
+                "  printf '%s: [%s]\\n' \"$addr\" \"$model\"; " +
+                "done; " +
+                "[ \"$found\" -eq 1 ] || lspci -d 10de:: -D 2>/dev/null | grep -E 'VGA|3D'";
         }
 
         function parseDetectedGpus(output) {
